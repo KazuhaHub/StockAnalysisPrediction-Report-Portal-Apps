@@ -7,6 +7,9 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# factor_lib imports the store module from ~/MarketData; the pipeline's copy.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__))))), "MarketData"))
 from features import price_panels, trend_features  # noqa: E402
 
 
@@ -68,6 +71,28 @@ class TrendFeatures(unittest.TestCase):
             "px_nd", "ret_1m", "ret_3m", "ret_6m", "ret_12m", "mom_12_1", "ma_align",
             "above_ma120", "dist_high", "vol20", "vol120", "vol_ratio", "vol_ann",
             "max_ret_20", "beta252", "rs_market_60"]))
+
+
+class HistoryFactors(unittest.TestCase):
+    """health.py and backtest.py rebuild the factors at each rebalancing date
+    through factor_lib; the same split applies there."""
+
+    def setUp(self):
+        import factor_lib
+        self.fl = factor_lib
+
+    def test_ex_dividend_day_is_not_a_loss(self):
+        real, adj = price_panels(_bars())
+        amt = real * 0 + 1e6
+        dates = [adj.index[-1]]
+        ph = self.fl.price_factor_history(adj, real, amt, dates)
+        for k in ("MOM_1M", "MOM_3M", "MOM_12_1", "RET_12M", "DIST_HIGH", "RS_IND60",
+                  "LOW_VOL", "MAX_RET"):
+            v = ph[k].loc[dates[0], "AAA"]
+            if np.isfinite(v):
+                self.assertAlmostEqual(v, 0.0, places=9, msg=k)
+        self.assertAlmostEqual(ph["MOM_3M"].loc[dates[0], "AAA"], 0.0, places=9)
+        self.assertAlmostEqual(ph["DIST_HIGH"].loc[dates[0], "AAA"], 0.0, places=9)
 
 
 if __name__ == "__main__":

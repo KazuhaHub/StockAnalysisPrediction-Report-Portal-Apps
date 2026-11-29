@@ -124,6 +124,12 @@ th{position:sticky;top:0;background:#f7f5ee;font-weight:600;font-size:11.5px;col
 th:hover{color:var(--ink)}
 td.l,th.l{text-align:left}
 tbody tr:hover{background:#fbf8f0}
+/* 可点击行（个股估值表）：悬停给手型，选中行左侧加一道竖线，别只靠底色——
+   表格本来就浅，单靠背景色区分不出来，滚到下面更找不到「刚才点的是哪只」。 */
+tbody tr.clickable{cursor:pointer}
+tbody tr.on{background:#f6f1e2}
+tbody tr.on td:first-child{box-shadow:inset 3px 0 0 var(--red)}
+tbody tr.on td.sym{color:var(--ink);font-weight:600}
 td.sym{font-family:var(--f-num);color:var(--faint)}
 .pos{color:var(--red)}
 .neg{color:var(--teal)}
@@ -148,6 +154,7 @@ input[type=range]{accent-color:var(--red);width:100%}
 .fitem .t label{font-size:12.8px;cursor:pointer}
 .fitem .w{font-family:var(--f-num);font-size:11.5px;color:var(--red);min-width:26px;text-align:right}
 .fitem .meta2{font-family:var(--f-num);font-size:10.5px;color:var(--faint);margin-top:2px}
+td.rk{color:var(--faint);font-family:var(--f-num);width:36px;text-align:right}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--sub);margin-top:8px}
 .legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
 .notes{font-size:12px;color:var(--faint);line-height:1.7}
@@ -179,7 +186,7 @@ details .body{padding-top:8px;font-size:13px;color:var(--sub);line-height:1.75}
   <div class="wrap">
     <div class="hero">
       <div class="eyebrow">A 股 · 全市场 · 季度更新 · 数据截至 <span id="hero-asof">—</span></div>
-      <h1>六套策略，十种估值。<br><span>同一把尺子</span>，量完 5,596 只 A 股。</h1>
+      <h1>六套策略，十种估值。<br><span>同一把尺子</span>，量完 <span id="hero-n">—</span> 只 A 股。</h1>
       <div class="sub" id="hero-sub"></div>
       <div class="cta">
         <button class="btn" data-go="overview">进入工作台 →</button>
@@ -299,7 +306,7 @@ details .body{padding-top:8px;font-size:13px;color:var(--sub);line-height:1.75}
       <div class="card">
         <div style="font-family:var(--f-num);color:var(--faint);font-size:11px">03</div>
         <h4 style="margin:4px 0 6px">分歧大就不给结论</h4>
-        <p class="notes" style="font-size:13px">同时满足「≥2 个方法可用」且「分歧不在行业内前 15%」才输出综合价，否则只打标签。</p>
+        <p class="notes" style="font-size:13px">同时满足「≥2 个方法可用」且「分歧不在行业内前 15%」才给正式标签；不满足的保留灰化参考值，不进「有结论」池。</p>
       </div>
       <div class="card">
         <div style="font-family:var(--f-num);color:var(--faint);font-size:11px">04</div>
@@ -329,6 +336,7 @@ details .body{padding-top:8px;font-size:13px;color:var(--sub);line-height:1.75}
       <div class="meta" id="ov-meta"></div>
     </div>
     <div class="grid g6" id="ov-kpi" style="margin-bottom:16px"></div>
+    <div id="ov-timing"></div>
     <div class="grid g2">
       <div class="card"><div class="eyebrow">站上 120 日均线比例（近 60 日）</div><div class="chart" id="c-ov-breadth"></div></div>
       <div class="card"><div class="eyebrow">等权全市场指数（近 250 日，起点=1）</div><div class="chart" id="c-ov-index"></div></div>
@@ -389,6 +397,7 @@ details .body{padding-top:8px;font-size:13px;color:var(--sub);line-height:1.75}
     <div class="ctrl">
       <button class="btn" id="sc-run" style="padding:7px 14px;font-size:13px">重算 →</button>
       <button class="mini" id="sc-reset">清空</button>
+      <button class="mini" id="sc-default">默认</button>
       <button class="mini" id="sc-save">存方案</button>
       <button class="mini" id="sc-load">读方案</button>
       <button class="mini" id="sc-csv">导出 CSV</button>
@@ -400,7 +409,7 @@ details .body{padding-top:8px;font-size:13px;color:var(--sub);line-height:1.75}
         <option value="3">50–300 亿</option>
         <option value="4">≤ 100 亿</option>
       </select>
-      <span class="notes" id="sc-hint">勾选因子并给权重（0–100），不填权重的因子不参与</span>
+      <span class="notes" id="sc-hint">拖动滑杆、勾选因子、切换行业/市值都会<b>立即重算</b>；权重填 0 的因子不参与</span>
     </div>
     <div id="sc-factors" class="fgrid"></div>
     <div class="ctrl" style="margin-top:18px">
@@ -433,7 +442,7 @@ details .body{padding-top:8px;font-size:13px;color:var(--sub);line-height:1.75}
         <option value="单一方法参考">单一方法参考</option>
         <option value="数据不足">数据不足</option>
       </select>
-      <span class="notes">单票拆解在下方第一张卡片</span>
+      <span class="notes">点表格任意一行、或四象限里的散点，上方单票拆解会跟着换</span>
     </div>
     <div class="grid g2" style="margin-bottom:16px">
       <div class="card">
@@ -481,7 +490,7 @@ details .body{padding-top:8px;font-size:13px;color:var(--sub);line-height:1.75}
       <div class="meta" id="fa-meta"></div>
     </div>
     <div class="grid g2" style="margin-bottom:16px">
-      <div class="card"><div class="eyebrow">六个可回测因子的月度 Rank IC（20 日）</div><div class="chart tall" id="c-fa-ic"></div></div>
+      <div class="card"><div class="eyebrow">重点因子的月度 Rank IC（20 日，按 |t| 取前 12）</div><div class="chart tall" id="c-fa-ic"></div></div>
       <div class="card">
         <div class="eyebrow">动量五分层 · 前视 60 日超额（%）</div>
         <div class="chart tall" id="c-fa-layer"></div>
@@ -528,14 +537,68 @@ details .body{padding-top:8px;font-size:13px;color:var(--sub);line-height:1.75}
       <div class="eyebrow">因子体检明细</div>
       <div class="chart" id="c-me-health"></div>
       <div class="tblwrap" id="t-health" style="margin-top:12px;max-height:none"></div>
+      <div class="notes" id="me-untestable" style="margin-top:12px"></div>
+      <div class="notes" id="me-sens" style="margin-top:12px"></div>
     </div>
   </div>
 </section>
-<!-- ============ 08 今日变化 ============ -->
+<!-- ============ 08 回测 ============ -->
+<section class="view" id="v-backtest">
+  <div class="wrap">
+    <div class="apphead">
+      <div><div class="eyebrow">08 / 回测</div><h2>这套系统选出来的票，后来怎样</h2></div>
+      <div class="meta" id="bt-meta"></div>
+    </div>
+    <div class="grid g4" id="bt-kpi"></div>
+    <div class="grid g2" style="margin-top:16px">
+      <div class="card"><div class="eyebrow">六策略 Rank IC(20 日)：原始 vs 规模中性</div><div class="chart tall" id="c-bt-ic"></div></div>
+      <div class="card"><div class="eyebrow">估值标签 → 前视 60 日超额（%，逐日中位）</div><div class="chart tall" id="c-bt-dec"></div></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="eyebrow">策略回测明细</div>
+      <div class="tblwrap" id="t-bt-strat" style="max-height:none"></div>
+      <div class="notes" id="bt-note" style="margin-top:10px"></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="eyebrow">12 个模板：命中组前视 60 日超额（全市场 vs 同规模）+ 状态</div>
+      <div class="tblwrap" id="t-bt-tpl" style="max-height:none"></div>
+      <div class="notes" id="bt-tpl-note" style="margin-top:10px"></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="eyebrow">规模分层名单（每档前 15）：把规模暴露变成可调的参数</div>
+      <div class="ctrl"><div class="seg" id="seg-bt-size"></div></div>
+      <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px" id="bt-size"></div>
+      <div class="notes" id="bt-size-note" style="margin-top:10px"></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="eyebrow">可执行性：先把买不进的筛掉，再谈收益（每期双边 0.15%）</div>
+      <div class="tblwrap" id="t-bt-exec" style="max-height:none"></div>
+      <div class="notes" id="bt-exec-note" style="margin-top:10px"></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="eyebrow">同一堆低估票，怎么排差很多：五种选股构造</div>
+      <div class="tblwrap" id="t-bt-var" style="max-height:none"></div>
+      <div class="notes" id="bt-var-note" style="margin-top:10px"></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="eyebrow">低估名单兑现跟踪：每月买「低估+显著低估」，持有一个月</div>
+      <div class="chart tall" id="c-bt-real"></div>
+      <div class="tblwrap" id="t-bt-real" style="max-height:300px;margin-top:10px"></div>
+      <div class="notes" id="bt-real-note" style="margin-top:10px"></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="eyebrow">当前可执行名单：能买 + 行业里相对便宜，取前 60</div>
+      <div class="tblwrap" id="t-bt-live" style="max-height:460px"></div>
+      <div class="notes" id="bt-live-note" style="margin-top:10px"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 09 今日变化 ============ -->
 <section class="view" id="v-diff">
   <div class="wrap">
     <div class="apphead">
-      <div><div class="eyebrow">08 / 今日变化</div><h2>今天和昨天，差在哪</h2></div>
+      <div><div class="eyebrow">09 / 今日变化</div><h2>今天和昨天，差在哪</h2></div>
       <div class="meta" id="df-meta"></div>
     </div>
     <div class="notes" id="df-cov" style="margin:-4px 0 12px"></div>

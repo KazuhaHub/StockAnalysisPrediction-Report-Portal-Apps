@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.expanduser("~/MarketData"))
 D = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(D, "data")
 from asof import asof_iso  # noqa: E402
+import yoy_lib  # noqa: E402
 
 ASOF = asof_iso()
 START = "2023-06-01"
@@ -50,6 +51,15 @@ if _dead:
     pan = pan[~pan["symbol"].isin(_dead)].copy()
     print(f"剔除退市股 {_n0 - pan['symbol'].nunique()} 只")
 
+# 剔除北交所（2026-11-18 用户决定：以后不做北交所）。
+# 流动性、信息披露与可比公司都跟沪深两市不同口径，混在一个分位池里会把估值分布的
+# 长尾拉歪；而且 920xxx 新代码段数据源不支持，留着只会让行情库每晚卡在探针上。
+_bj = {k for k, v in _md_names.items() if (v.get("board") or "") == "北交所"}
+if _bj:
+    _n1 = pan["symbol"].nunique()
+    pan = pan[~pan["symbol"].isin(_bj)].copy()
+    print(f"剔除北交所 {_n1 - pan['symbol'].nunique()} 只")
+
 pan = pan.sort_values(["symbol", "rp"])
 
 
@@ -57,9 +67,16 @@ def lag(series, n):
     return series.groupby(pan["symbol"]).shift(n)
 
 
-# 自算同比（源端 yoy 只覆盖最近几期，滞后 8 期会全空），口径：同一季度同比
-pan["rev_yoy_c"] = pan.groupby("symbol")["revenue"].pct_change(4) * 100
-pan["np_yoy_c"] = pan.groupby("symbol")["net_income"].pct_change(4) * 100
+# 自算同比（源端 yoy 只覆盖最近几期，滞后 8 期会全空），口径：同一季度同比。
+# 负基期一律置空——源端口径用同一公式，所以兜底值也要过同一道基期门（见 yoy_lib）。
+pan["rev_yoy_raw"] = pan["rev_yoy"]
+pan["np_yoy_raw"] = pan["np_yoy"]
+pan["rev_yoy_c"] = yoy_lib.yoy(pan, "revenue")
+pan["np_yoy_c"] = yoy_lib.yoy(pan, "net_income")
+pan["np_yoy"] = pan["np_yoy_c"].fillna(yoy_lib.gate(pan["np_yoy_raw"], pan, "net_income"))
+pan["rev_yoy"] = pan["rev_yoy_c"].fillna(yoy_lib.gate(pan["rev_yoy_raw"], pan, "revenue"))
+_ny = yoy_lib.stats(pan, "net_income")
+print(f"同比口径：净利负基期 {_ny['neg_base']}/{_ny['rows']} 行（{_ny['pct']:.1f}%）已置空")
 pan["cfo_margin"] = pan["operating_cf"] / pan["revenue"].replace(0, np.nan) * 100
 
 for n in (4, 6, 8):
@@ -103,6 +120,12 @@ for _c in ("net_income", "revenue"):
     print(f"TTM {_c}: 可比 {_k} 行，自算/源自 中位 {_med:.3f}，偏离 >15% 共 {_big} 行 → 采用自算值")
     pan[f"ttm_{_c}"] = _new.where(_new.notna(), _old)
 
+# 经营现金流：源端没有 ttm_operating_cf，且 ocfps 是「本期累计每股」。
+# 旧代码用 ocfps × 股本 当 ocf_ttm，实际得到的仍是累计值（与 operating_cf 完全相同），
+# 于是 ocr / accrual / pcf 全部把 9 个月现金流和 12 个月利润放在一起比。
+# 必须按与净利润同一公式自算真 TTM。
+pan["ttm_ocf"] = _ttm_calc("operating_cf")
+
 # 12 月期的 TTM 每股值应与源 EPS 一致，用作量纲校验
 _dec = pan[pan["_m"] == 12].copy()
 _dec["eps_chk"] = _dec["ttm_net_income"] / _dec["shares_outstanding"].replace(0, np.nan)
@@ -143,13 +166,20 @@ ind = ind.drop_duplicates("symbol")[["symbol", "industry_name", "industry_code"]
 ind.columns = ["symbol", "sw1", "sw1_code"]
 
 # ---------------------------------------------------------------- 行情快照
-q = json.load(open(f"{DATA}/quotes.json"))
-qrows = []
-for k, v in q.items():
-    qrows.append({"symbol": str(k).zfill(6), "q_close": v.get("close"),
-                  "q_amount": v.get("amount"), "q_date": str(v.get("time"))[:10]})
-qt = pd.DataFrame(qrows)
-qt["q_close"] = pd.to_numeric(qt["q_close"], errors="coerce")
+# 快照只是「今天收盘价」的便捷来源；缺失或过期时下面会整体回落到本地 K 线，
+# 所以文件不存在不该让整条链崩掉（新服务器上常见：只同步了 panel 和行情库）。
+_QP = f"{DATA}/quotes.json"
+if os.path.exists(_QP):
+    q = json.load(open(_QP))
+    qrows = []
+    for k, v in q.items():
+        qrows.append({"symbol": str(k).zfill(6), "q_close": v.get("close"),
+                      "q_amount": v.get("amount"), "q_date": str(v.get("time"))[:10]})
+    qt = pd.DataFrame(qrows)
+    qt["q_close"] = pd.to_numeric(qt["q_close"], errors="coerce")
+else:
+    print("无 quotes.json，价格全部回落到本地 K 线")
+    qt = pd.DataFrame(columns=["symbol", "q_close", "q_amount", "q_date"])
 
 m = lat.merge(ind, on="symbol", how="left").merge(qt, on="symbol", how="left")
 
@@ -279,9 +309,16 @@ m["float_flag"] = m["mktcap"].notna()
 m["eps_ttm"] = np.where(m["shares_outstanding"] > 0, m["ttm_net_income"] / m["shares_outstanding"], np.nan)
 m["pe"] = m["price"] / m["eps_ttm"]
 m["pb"] = m["price"] / m["bps"]
-m["ps"] = m["mktcap"] / m["ttm_revenue"]
-m["ocf_ttm"] = m["ocfps"] * m["shares_outstanding"]
-m["pcf"] = m["mktcap"] / m["ocf_ttm"]
+# 自身历史分位只对「当前 PE/PB 仍为正」的样本有定义。band() 取的是最后一个正 PE 月份，
+# 亏损股会拿到一个几个月前（甚至几年前）的 PE 分位，看起来像当前估值，实际已经失效。
+# 2026-11-28：424 只亏损股带着 PE 分位、46 只负净资产股带着 PB 分位进入价值策略。
+m.loc[~(m["pe"] > 0), ["pe_now", "pe_pct", "pe_med"]] = np.nan
+m.loc[~(m["pb"] > 0), ["pb_now", "pb_pct", "pb_med"]] = np.nan
+m["ps"] = m["mktcap"] / m["ttm_revenue"].where(m["ttm_revenue"] > 0)
+m["ocf_ttm"] = m["ttm_ocf"]
+m["ocfps_ttm"] = np.where(m["shares_outstanding"] > 0,
+                          m["ttm_ocf"] / m["shares_outstanding"], np.nan)
+m["pcf"] = m["mktcap"] / m["ocf_ttm"].replace(0, np.nan)
 m["ev"] = m["mktcap"] + m["total_liabilities"] - m["current_assets"].fillna(0)
 m["ebit_ev"] = m["operating_profit"] / m["ev"]
 m["div_yield"] = np.nan   # 由 seed 文件补充
@@ -290,21 +327,34 @@ m.to_parquet(f"{DATA}/master.parquet", index=False)
 hist.to_parquet(f"{DATA}/val_hist.parquet", index=False)
 
 # ---------------------------------------------------------------- 市场层
+# 宽度的分母必须只含「均线已成形」的样本。旧写法 (px > ma120) 对历史不足的次新股
+# 返回 False，等于把「没有 120 日历史」判成「跌破 120 日线」。当前 5,121 只有价，
+# 其中 4,933 只有 120 日、4,620 只有 250 日 —— 188 / 501 只次新股被计成了空头。
 # Breadth and the equal-weighted index are time series, so they use adjusted
 # closes as well.
 ma120 = adj.rolling(120).mean()
 ma250 = adj.rolling(250).mean()
 mkt = ret.mean(axis=1)
-breadth = (adj > ma120).astype(float)
+breadth = (adj > ma120).where(ma120.notna())
 bw = breadth.mean(axis=1)
-above250 = (adj > ma250).astype(float).mean(axis=1)
+above250 = (adj > ma250).where(ma250.notna()).mean(axis=1)
 mkt_idx = (1 + mkt.fillna(0)).cumprod()
+# 中位 PE / PB 只统计正值。负 PE 是亏损，不是「便宜」：把负值混进中位数会让
+# 全市场估值水平被系统性低估（2026-11-27 含负值 19.6，正 PE 中位 33.4，差 70%）。
+# 页面上一贯写着「正 PE 股票中位」，此前实现并未过滤，是文案与计算不一致。
+# *_all 保留含负值口径，供审计与历史对照。
+_pe_pos = m["pe"].where(m["pe"] > 0)
+_pb_pos = m["pb"].where(m["pb"] > 0)
 mk = {
     "asof": ASOF,
     "n_stocks": int(m["symbol"].nunique()),
     "n_priced": int(m["price"].notna().sum()),
-    "median_pe": float(m["pe"].median()),
-    "median_pb": float(m["pb"].median()),
+    "median_pe": float(_pe_pos.median()),
+    "median_pe_all": float(m["pe"].median()),
+    "median_pb": float(_pb_pos.median()),
+    "median_pb_all": float(m["pb"].median()),
+    "n_neg_pe": int((m["pe"] < 0).sum()),
+    "n_neg_pb": int((m["pb"] < 0).sum()),
     "above_ma120_pct": float(bw.iloc[-1] * 100),
     "above_ma250_pct": float(above250.iloc[-1] * 100),
     "breadth_60": [{"d": str(d.date()), "v": round(float(v) * 100, 2)}
@@ -313,7 +363,8 @@ mk = {
                     for d, v in above250.tail(250).items()],
     "ew_index": [{"d": str(d.date()), "v": round(float(v), 4)}
                  for d, v in mkt_idx.tail(250).items()],
-    "n_local_bars": int(len(codes)),
+    # 真正有本地日线的只数（不是请求的代码数）。原名 n_local_bars 容易被读成「本地库总票数」。
+    "n_local_bars": int(px.shape[1]),
 }
 json.dump(mk, open(f"{DATA}/market.json", "w"), ensure_ascii=False)
 print("master rows", len(m), "priced", int(m['price'].notna().sum()))
