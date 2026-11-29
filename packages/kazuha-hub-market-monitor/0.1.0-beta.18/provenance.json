@@ -1,0 +1,12 @@
+{
+  "app_id": "kazuha-hub-market-monitor",
+  "version": "0.1.0-beta.18",
+  "commit": "06324ef1787d14c88e2472b090ba0973b0f02862",
+  "run_url": "https://github.com/KazuhaHub/StockAnalysisPrediction-Report-Portal-Apps/actions/runs/46225516073",
+  "package_oci": {
+    "repository": "ghcr.io/kazuhahub/portal-apps/kazuha-hub-market-monitor",
+    "digest": "sha256:a5dc0acb812bc5a02702846e4a8e6e0d1760542a82375071ad4c2556274b2e90"
+  },
+  "package_sha256": "aedf297d854f3fb4de631c233f2cfd16b7f4577413a158fb26eb3cd61d16c4ba",
+  "notes": "ETF category chart: choose the window (1, 2, 3, 5, 7, 20 trading days) or any custom range, with year-to-date kept as the reference. New categories \u79d1\u521b200, \u79d1\u521b100, \u79d1\u521b\u7efc\u6307 and \u4e2d\u8bc1A50, and 112 broad-index funds moved to the category of the index they track; Shenzhen funds newly counted have no share history before this release, so their categories show incomplete ranges until enough days accumulate, and the Shanghai broad-index flow history changes because newly counted funds are backfilled to 2024. Panorama updated to the 2026-11-28 package with corrected stock-picking metrics; the marketdata job now records cash dividend events."
+}

@@ -1,0 +1,1 @@
+{"format":"portal.app.signature/1-dev.1","algorithm":"Ed25519","publisher":"kazuha-hub","key_id":"kazuha-hub-2026-11","descriptor_sha256":"d54c39878743db0dff3c552657204b285fb4dc148a0d9752e2bec71827810f89","signature":"ylRrmGcaRl1YVK_biF6DSD9OBsTSYuC4XuNDjQFx2uXzOIwB1HAvFHXgpLvtJziSY3MdB9Qmo6HnEiz13pJ3Bg"}

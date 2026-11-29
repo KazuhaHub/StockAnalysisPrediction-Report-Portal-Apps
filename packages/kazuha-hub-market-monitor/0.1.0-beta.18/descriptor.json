@@ -1,0 +1,174 @@
+{
+  "format": "portal.app/v2",
+  "id": "kazuha-hub-market-monitor",
+  "version": "0.1.0-beta.18",
+  "publisher": "kazuha-hub",
+  "compatibility": {
+    "platform_api": ">=2.0.0-0 <3.0.0-0",
+    "runner_protocol": ">=1.0.0-0 <2.0.0-0"
+  },
+  "presentation": {
+    "name_key": "title",
+    "description_key": "description",
+    "entry": "index.html",
+    "locales": [
+      "en-US",
+      "zh-CN",
+      "zh-TW"
+    ],
+    "routes": [
+      {
+        "id": "overview",
+        "path": "/",
+        "layout": "document"
+      },
+      {
+        "id": "margin",
+        "path": "/margin",
+        "layout": "document"
+      },
+      {
+        "id": "sentiment",
+        "path": "/sentiment",
+        "layout": "document"
+      },
+      {
+        "id": "etf",
+        "path": "/etf",
+        "layout": "document"
+      },
+      {
+        "id": "panorama",
+        "path": "/panorama",
+        "layout": "document"
+      },
+      {
+        "id": "quant",
+        "path": "/quant",
+        "layout": "document"
+      }
+    ],
+    "admin_routes": [
+      {
+        "id": "admin",
+        "path": "/admin",
+        "layout": "document"
+      }
+    ],
+    "display": {
+      "icon": "dashboard",
+      "texts": [
+        {
+          "locale": "en-US",
+          "name": "Market Monitor",
+          "description": "Daily A-share margin, sentiment, ETF-flow, valuation and quant-state dashboards"
+        },
+        {
+          "locale": "zh-CN",
+          "name": "市场监测",
+          "description": "A 股融资盘、情绪、ETF 资金、估值与量化状态的每日看板"
+        },
+        {
+          "locale": "zh-TW",
+          "name": "市場監測",
+          "description": "A 股融資盤、情緒、ETF 資金、估值與量化狀態的每日看板"
+        }
+      ]
+    }
+  },
+  "frontend": {
+    "artifact": "frontend.zip",
+    "sha256": "847c9c2cd783cc50d27d922506fd53330ff72c2a9444cc99a59061171b3103d5"
+  },
+  "backend": {
+    "kind": "oci",
+    "platforms": [
+      "linux/amd64"
+    ],
+    "protocol": "portal.backend/1",
+    "resources": {
+      "memory_mib": 2048,
+      "cpu_millis": 1000,
+      "pids": 128
+    },
+    "images": [
+      {
+        "platform": "linux/amd64",
+        "manifest_digest": "4a6a1c8e88425ff8cab3af67eceae00c82ad88f3bedd93902f69c5d966583c3c",
+        "config_digest": "c48c8a471b632876bd38b461b571013e04b66ad8a3073961f4d4bd55eb21c593",
+        "layers": [
+          {
+            "diff_id": "1d7b9dd8778ebc4d9bf2f64436dd358640718cb349f5640b33bebaea4ffd62c2",
+            "uncompressed_bytes": 77946880
+          },
+          {
+            "diff_id": "9ae7def604682355f0b9a3468566bbb06aaae177e47a961444995169178590d2",
+            "uncompressed_bytes": 8844288
+          },
+          {
+            "diff_id": "bd3e172fa0bc2e7382210f6ffe9292e1ce66a4962721cc583787fe726d705f53",
+            "uncompressed_bytes": 47776256
+          },
+          {
+            "diff_id": "3306b96cb7baf10267980832b85ae4056efdc2b3dd659fa42d77af2f850e778d",
+            "uncompressed_bytes": 5120
+          },
+          {
+            "diff_id": "866c50a1cdf8aadce2a5a36ad60d59ba2cd93789a12fb099bec1a2429e06cfeb",
+            "uncompressed_bytes": 667774976
+          },
+          {
+            "diff_id": "0d825a56342a7dc21464dd2cb32f07c8b3a6422c59dd792641474b7c317df2ed",
+            "uncompressed_bytes": 11373056
+          },
+          {
+            "diff_id": "4341535878c79a6d364f3920741fabc830ec8dd059bcc4acabfb0ca9f06b072d",
+            "uncompressed_bytes": 2364416
+          },
+          {
+            "diff_id": "12f19f45c0498b35517626644a06186f224a01a19f9ed63e4449006204128cf4",
+            "uncompressed_bytes": 2048
+          }
+        ]
+      }
+    ]
+  },
+  "capabilities": {
+    "required": [
+      "background.run",
+      "tasks.schedule"
+    ],
+    "optional": [
+      "network.proxy"
+    ]
+  },
+  "network_proxy": {
+    "hosts": [
+      "*.eastmoney.com",
+      "*.push2.eastmoney.com",
+      "1.push2delay.eastmoney.com",
+      "82.push2delay.eastmoney.com",
+      "api.fund.eastmoney.com",
+      "finance.sina.com.cn",
+      "fund.szse.cn",
+      "qt.gtimg.cn",
+      "query.sse.com.cn",
+      "quotes.internal.anchan.kazuhahub.com",
+      "stock.finance.sina.com.cn",
+      "vip.stock.finance.sina.com.cn",
+      "web.ifzq.gtimg.cn",
+      "www.szse.cn"
+    ]
+  },
+  "data": {
+    "schema": 2,
+    "readable_schemas": [
+      2
+    ],
+    "writes_on_startup": false,
+    "quota": {
+      "bytes": 6442450944,
+      "inodes": 100000
+    }
+  }
+}
