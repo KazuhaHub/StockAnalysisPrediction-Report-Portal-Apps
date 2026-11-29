@@ -1,0 +1,12 @@
+{
+  "app_id": "kazuha-hub-market-monitor",
+  "version": "0.1.0-beta.19",
+  "commit": "00c202578d4fcd74c6c655bc46305907c1284505",
+  "run_url": "https://github.com/KazuhaHub/StockAnalysisPrediction-Report-Portal-Apps/actions/runs/46234923797",
+  "package_oci": {
+    "repository": "ghcr.io/kazuhahub/portal-apps/kazuha-hub-market-monitor",
+    "digest": "sha256:d5bc56a5ffa874c82f34e2854c4b704f537a4c0d9318517feb1817dc5db4a76b"
+  },
+  "package_sha256": "9ed680553d7f8b98b144234451cea7229da9a433001a55ebe4eec6a04a0c6b55",
+  "notes": "ETF: the first run after new funds join now finishes within its time limit. Fund NAVs come from Sina instead of eastmoney, and the NAV and share history backfills save as they go and continue on later runs, with progress shown on the admin page."
+}
