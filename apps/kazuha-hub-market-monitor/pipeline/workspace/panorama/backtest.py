@@ -47,6 +47,7 @@ pan = fl.prep_panel()
 ind = fl.load_industry()
 ph = fl.price_factor_history(adj, px, amt, dates)
 ev = dv.load_events()
+div_cov = dv.load_coverage()   # ours: a 0 needs a scan covering the date
 print("调仓点", len(dates), dates[0].date(), "→", dates[-1].date())
 
 # ---------------------------------------------------------------- 可执行性所需的时点信息
@@ -257,7 +258,9 @@ for d in dates:
     f["ind_prosperity"] = f.groupby("sw1")["np_yoy"].transform("median")
     _dps = dv.ttm_dps(ev, d).reindex(f.index)
     f["dps_ttm"] = _dps
-    f.loc[f["price"].notna() & _dps.isna(), "dps_ttm"] = 0.0
+    _kn = dv.known(div_cov, d, f.index)
+    f.loc[~_kn, "dps_ttm"] = np.nan
+    f.loc[f["price"].notna() & _dps.isna() & _kn, "dps_ttm"] = 0.0
     f["div_yield"] = f["dps_ttm"] / f["price"] * 100
     f["payout"] = f["dps_ttm"] / eps.where(eps > 0) * 100
     f["div_cover"] = ocfps / f["dps_ttm"].where(f["dps_ttm"] > 0)

@@ -78,14 +78,18 @@ run() {
 # today's date. Remove them so a missing step shows as missing.
 rm -f data/backtest.json data/bt_frames.parquet data/exec.json data/sensitivity.json data/timing.json
 
-# Dividend events (data/dividends.csv) feed the PIT dividend yield and DDM.
-# The package refreshes them from eastmoney (akshare stock_fhps_em), which the
-# market-monitor app does not use: the file is read as seeded. Without it
-# yields are unknown (the dividend strategy ranks nobody, DDM is unused).
-if [[ -f data/dividends.csv ]]; then
+# Dividend events feed the PIT dividend yield and DDM. In the market-monitor
+# app they live next to the bars (MarketData/dividends.py, filled from
+# Tencent's kline by the marketdata job), with a per-stock scan range; a stock
+# outside its range has an unknown yield. The package's eastmoney refresh
+# (fetch_dividends.py) is not used; data/dividends.csv is read only when the
+# store has no dividend table.
+if [[ -f "$MDIR/dividends_scan.json" ]]; then
+  echo "[$(ts)] dividends: store ($MDIR/dividends.parquet)"
+elif [[ -f data/dividends.csv ]]; then
   echo "[$(ts)] dividends.csv: $(($(wc -l < data/dividends.csv) - 1)) events (seeded, not refreshed)"
 else
-  echo "[$(ts)] ⚠ no data/dividends.csv: dividend yields unknown, no dividend ranking or DDM"
+  echo "[$(ts)] ⚠ no dividend events: dividend yields unknown, no dividend ranking or DDM"
 fi
 
 run master     $PY build_master.py

@@ -218,6 +218,64 @@ class WithoutDividendEvents(unittest.TestCase):
         self.assertTrue(m["dps"].isna().all())
         self.assertTrue(m["s_dividend"].isna().all())
 
+    def test_an_empty_dividends_csv_is_no_table(self):
+        tmp = tempfile.mkdtemp(prefix="pano-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        synth.build(tmp, n=40)
+        with open(os.path.join(tmp, "panorama", "data", "dividends.csv"), "w") as f:
+            f.write("symbol,dps,ex_date\n")
+        work = run_chain(tmp, ["build_master", "compute"])
+        m = pd.read_parquet(os.path.join(work, "data", "master_full.parquet"))
+        self.assertTrue(m["price"].notna().any())
+        self.assertTrue(m["div_yield"].isna().all())
+
+
+class WithStoreDividends(unittest.TestCase):
+    """Ours: the market-monitor app keeps dividend events in the bar store
+    (MarketData/dividends.py) with a per-code scan range. The store wins over
+    dividends.csv, and a stock counts as a non-payer (yield 0) only when its
+    scan covers the trailing year up to the as-of date (7 days' grace);
+    otherwise its yield is unknown."""
+
+    def test_yield_follows_the_store_and_its_coverage(self):
+        tmp = tempfile.mkdtemp(prefix="pano-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        truth = synth.build(tmp, n=40)
+        ev = pd.DataFrame(truth["events"])
+        lo = str((pd.Timestamp(ASOF) - pd.Timedelta(days=365)).date())
+        ttm = ev[(ev["ex_date"] <= ASOF) & (ev["ex_date"] > lo)]
+        payers = sorted(set(ttm["symbol"]))
+        # dividends.csv stays in place with doubled amounts: the store must win.
+        csv = os.path.join(tmp, "panorama", "data", "dividends.csv")
+        doubled = pd.read_csv(csv, dtype={"symbol": str})
+        doubled["dps"] *= 2
+        doubled.to_csv(csv, index=False)
+        store = os.path.join(tmp, "MarketData")
+        pd.DataFrame({"code": ev["symbol"], "ex_date": ev["ex_date"],
+                      "record_date": ev["ex_date"], "dps": ev["dps"],
+                      "fiscal_year": "2025", "content": "x"}).to_parquet(
+            os.path.join(store, "dividends.parquet"), index=False)
+        meta = load_json(os.path.join(store, "meta.json"))["stocks"]
+        codes = sorted(meta)
+        payer, unseen, short, stale, grace = payers[0], payers[1], payers[2], payers[3], payers[4]
+        cov = {c: ["2023-01-01", ASOF] for c in codes if c != unseen}
+        cov[short] = ["2026-03-01", ASOF]          # does not reach a year back
+        cov[stale] = ["2023-01-01", "2026-11-10"]  # scan stopped 17 days ago
+        cov[grace] = ["2023-01-01", "2026-11-23"]  # 4 days ago: inside the grace
+        with open(os.path.join(store, "dividends_scan.json"), "w") as f:
+            json.dump({"version": 1, "codes": cov}, f)
+        work = run_chain(tmp, ["build_master", "compute"])
+        m = pd.read_parquet(os.path.join(work, "data", "master_full.parquet")).set_index("symbol")
+        dps = ttm.groupby("symbol")["dps"].sum()
+        for c in (payer, grace):
+            self.assertAlmostEqual(m.loc[c, "div_yield"], dps[c] / m.loc[c, "price"] * 100, places=6)
+        for c in (unseen, short, stale):
+            self.assertTrue(np.isnan(m.loc[c, "div_yield"]), c)
+        quiet = [c for c in m.index if c not in dps.index and c in cov
+                 and np.isfinite(m.loc[c, "price"])]
+        self.assertTrue(quiet)
+        self.assertTrue((m.loc[quiet, "div_yield"] == 0).all())
+
 
 if __name__ == "__main__":
     unittest.main()

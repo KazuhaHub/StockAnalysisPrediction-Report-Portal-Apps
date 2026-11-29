@@ -139,12 +139,16 @@ _ev = _dv.load_events()
 _dps = _dv.ttm_dps(_ev, _ASOF_TS)
 m["dps"] = m["symbol"].map(_dps)
 # 有价格但无派现记录 = 真实的不分红，记 0 而不是缺失（缺失会被当成「没数据」放过）
-# Only with an event table: without dividends.csv (the market-monitor app has
-# no dividend source yet) nothing is known, and 0 would pass for "pays nothing".
-if len(_ev):
-    m.loc[m["price"].notna() & m["dps"].isna(), "dps"] = 0.0
-else:
-    print("⚠ 无 dividends.csv：股息率未知（不按 0 计），红利策略与 DDM 本次不可用")
+# Ours: only where the event table has looked over the whole trailing year
+# (div_lib.known). Elsewhere the yield is unknown: a partial sum would read
+# low, and without any event table 0 would pass for "pays nothing".
+_known = _dv.known(_dv.load_coverage(), _ASOF_TS, m["symbol"]).to_numpy()
+m.loc[~_known, "dps"] = np.nan
+m.loc[m["price"].notna() & m["dps"].isna() & _known, "dps"] = 0.0
+if not _known.any():
+    print("⚠ 无分红事件表：股息率未知（不按 0 计），红利策略与 DDM 本次不可用")
+elif not _known.all():
+    print(f"⚠ 分红事件表未覆盖 {int((~_known).sum())} 只：这些票股息率未知（不按 0 计）")
 m["div_yield"] = safe_div(m["dps"], m["price"]) * 100
 m["payout"] = (m["dps"] / m["eps_ttm"].where(m["eps_ttm"] > 0) * 100)
 m["div_cover"] = safe_div(m["ocfps_ttm"], m["dps"].where(m["dps"] > 0))
