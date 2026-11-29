@@ -1,8 +1,10 @@
 """ETF flows across days without share data: the SSE gap is backfilled, a
 change that still spans several trading days is a merged value, and merged
 values stay out of single-day statistics."""
+import contextlib
 import csv
 import datetime as dt
+import io
 import json
 import os
 import sys
@@ -463,6 +465,25 @@ class SeedNewCodes(unittest.TestCase):
         self.shares.seed_new_codes(self.shares._load(), fetch=self.fetch)
         self.assertEqual(self.calls, [])
 
+    def test_a_run_out_of_time_stops_after_a_saved_chunk_and_the_next_resumes(self):
+        def fetch(day):   # the budget is gone once the second day is fetched
+            if day == self.cal[1]:
+                self.clock = 10 ** 6
+            return self.fetch(day)
+        self.clock = 0
+        out = io.StringIO()
+        with patch.object(self.shares, "SEED_CHUNK", 2), \
+                patch.object(self.shares, "_now", lambda: self.clock), \
+                contextlib.redirect_stdout(out):
+            self.shares.seed_new_codes(self.store, fetch=fetch)
+        self.assertEqual(self.calls, self.cal[:2])
+        self.assertIn("##progress 2/6", out.getvalue())
+        self.calls.clear()
+        with patch.object(self.shares, "SEED_CHUNK", 2):
+            self.shares.seed_new_codes(self.shares._load(), fetch=self.fetch)
+        self.assertEqual(self.calls, self.cal[2:])
+        self.assertEqual(self.held("589200"), self.cal)
+
     def test_the_daily_run_seeds_a_fund_it_also_fetched_today(self):
         # The first run after the universe gains a fund: today's shares for it
         # are appended before seeding, yet it still gets the held days.
@@ -497,25 +518,118 @@ class AmountForNewCodes(unittest.TestCase):
 
 
 @unittest.skipIf(pd is None, "pandas not installed")
-class NavForNewCodes(unittest.TestCase):
-    def test_a_fund_without_navs_gets_its_history_others_the_latest_pages(self):
-        import nav
+class AmountSavesAsItGoes(unittest.TestCase):
+    def test_a_killed_run_keeps_the_histories_it_fetched(self):
+        import amount
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        store = os.path.join(tmp.name, "nav.parquet")
-        pd.DataFrame({"date": pd.to_datetime([dt.date.today()]), "code": ["510300"],
-                      "nav": [1.0]}).to_parquet(store, index=False)
-        calls = {}
+        store = os.path.join(tmp.name, "amount.parquet")
+        calls = []
 
-        def fetch(code, max_pages=400, stop_before=None):
-            calls[code] = (max_pages, stop_before)
-            return pd.DataFrame({"date": [str(dt.date.today())], "code": [code], "nav": [1.0]})
-        with patch.object(nav, "STORE", store), patch.object(nav, "THROTTLE", 0), \
-                patch.object(nav, "fetch", fetch), \
-                patch.object(nav, "universe", lambda: ["510300", "589200"]):
-            nav.daily()
-        self.assertEqual(calls["510300"], (1, None))
-        self.assertEqual(calls["589200"], (400, nav.HISTORY_START))
+        def fetch(code, ex, start="2024-01-01"):
+            if code == "589320":
+                raise KeyboardInterrupt
+            calls.append((code, start))
+            return pd.DataFrame({"date": pd.to_datetime([dt.date.today()]), "code": [code],
+                                 "amount": [1.0]})
+        uni = [("589200", "SH"), ("589220", "SH"), ("589320", "SH")]
+        with patch.object(amount, "STORE", store), patch.object(amount, "THROTTLE", 0), \
+                patch.object(amount, "SAVE_EVERY", 1), patch.object(amount, "fetch", fetch), \
+                patch.object(amount, "universe", lambda: uni):
+            with self.assertRaises(KeyboardInterrupt):
+                amount.daily()
+            self.assertEqual(sorted(amount._load()["code"].unique()), ["589200", "589220"])
+
+
+@unittest.skipIf(pd is None, "pandas not installed")
+class NavFromSina(unittest.TestCase):
+    """NAVs come from Sina, one request per fund for any span (eastmoney pages
+    20 rows and throttles the server). The daily run updates every held fund
+    first, then gives funds without NAVs their history within a time budget,
+    saving as it goes, so a killed or cut-short run loses nothing and the next
+    run carries on with the funds still without NAVs."""
+
+    def setUp(self):
+        import nav
+        self.nav = nav
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = os.path.join(tmp.name, "nav.parquet")
+        self.today = pd.Timestamp.today().normalize()
+        pd.DataFrame({"date": [self.today - pd.Timedelta(days=3)], "code": ["510300"],
+                      "nav": [1.0]}).to_parquet(self.store, index=False)
+        self.codes = ["510300", "589200", "589220", "589320"]
+        for name, value in (("STORE", self.store), ("THROTTLE", 0), ("SAVE_EVERY", 1),
+                            ("universe", lambda: self.codes)):
+            p = patch.object(nav, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.calls = []
+
+    def fetch(self, code, start):
+        self.calls.append((code, start))
+        return pd.DataFrame({"date": [str(self.today.date())], "code": [code], "nav": [2.0]})
+
+    def held(self):
+        return sorted(self.nav._load()["code"].unique())
+
+    def test_fetch_pages_through_sina_until_a_short_page(self):
+        pages = {1: [{"fbrq": "2026-11-27 00:00:00", "jjjz": "0.91"},
+                     {"fbrq": "2026-11-26 00:00:00", "jjjz": "0.8035"}],
+                 2: [{"fbrq": "2026-11-25 00:00:00", "jjjz": "0.8114"}]}
+        asked = []
+
+        def get(params):
+            asked.append(params)
+            return {"result": {"status": {"code": 0},
+                               "data": {"data": pages.get(params["page"], [])}}}
+        with patch.object(self.nav, "_get", get), patch.object(self.nav, "PAGE", 2):
+            df = self.nav.fetch("588140", "2024-01-01")
+        self.assertEqual([a["page"] for a in asked], [1, 2])
+        self.assertEqual(asked[0]["symbol"], "588140")
+        self.assertEqual(asked[0]["datefrom"], "2024-01-01")
+        self.assertEqual(list(df["date"]), ["2026-11-27", "2026-11-26", "2026-11-25"])
+        self.assertEqual(list(df["nav"]), [0.91, 0.8035, 0.8114])
+        with patch.object(self.nav, "_get", lambda params: {"result": {"data": {"data": []}}}):
+            self.assertTrue(self.nav.fetch("999999", "2024-01-01").empty)
+
+    def test_held_funds_first_from_their_last_nav_new_funds_from_history_start(self):
+        with patch.object(self.nav, "fetch", self.fetch):
+            self.nav.daily()
+        self.assertEqual(self.calls[0], ("510300", str(
+            (self.today - pd.Timedelta(days=3 + self.nav.OVERLAP_DAYS)).date())))
+        self.assertEqual(self.calls[1:], [(c, self.nav.HISTORY_START) for c in self.codes[1:]])
+        self.assertEqual(self.held(), sorted(self.codes))
+
+    def test_a_killed_run_keeps_what_it_fetched_and_the_next_carries_on(self):
+        def dies(code, start):
+            if code == "589320":
+                raise KeyboardInterrupt
+            return self.fetch(code, start)
+        with patch.object(self.nav, "fetch", dies), self.assertRaises(KeyboardInterrupt):
+            self.nav.daily()
+        self.assertEqual(self.held(), ["510300", "589200", "589220"])
+        self.calls.clear()
+        with patch.object(self.nav, "fetch", self.fetch):
+            self.nav.daily()
+        self.assertEqual([c for c, s in self.calls if s == self.nav.HISTORY_START], ["589320"])
+
+    def test_the_run_stops_at_the_budget_and_prints_progress(self):
+        def fetch(code, start):   # the budget is gone once 589200 is fetched
+            if code == "589200":
+                self.clock = 10 ** 6
+            return self.fetch(code, start)
+        self.clock = 0
+        out = io.StringIO()
+        with patch.object(self.nav, "fetch", fetch), \
+                patch.object(self.nav, "_now", lambda: self.clock), \
+                contextlib.redirect_stdout(out):
+            self.nav.daily()
+        # The held fund and one history fit; the rest wait for the next run.
+        self.assertEqual([c for c, _ in self.calls], ["510300", "589200"])
+        self.assertEqual(self.held(), ["510300", "589200"])
+        marks = [ln for ln in out.getvalue().splitlines() if ln.startswith("##progress ")]
+        self.assertEqual(marks, ["##progress 1/4", "##progress 2/4"])
 
 
 if __name__ == "__main__":

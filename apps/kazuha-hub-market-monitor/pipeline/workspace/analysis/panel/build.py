@@ -765,7 +765,7 @@ footer{margin-top:34px;padding-top:14px;border-top:1px solid var(--line);font-si
     <footer>
       <b>数据来源（全部自建，不依赖任何第三方看板）</b>　
       份额：上交所 <code>fund_etf_scale_sse</code> 按日回溯 + 深交所快照累积；
-      净值：天天基金 <code>f10/lsjz</code> 单位净值；
+      净值：新浪财经 <code>CaihuiFundInfoService.getNav</code> 单位净值；
       成交额：腾讯日线；两融：沪深交易所融资余额；指数：新浪 <code>sh000001</code>。
       构建 __FETCHED__。<br>
       <b>口径</b>　净流入 =（份额_T − 份额_T−1）× 单位净值_T，单位亿元，正数=净申购。

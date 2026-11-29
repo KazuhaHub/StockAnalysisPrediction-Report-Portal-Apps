@@ -25,6 +25,7 @@ UNIV = os.path.join(HERE, "universe.csv")
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 THROTTLE = 0.12
+SAVE_EVERY = 20      # funds fetched between saves
 # How far back a fund without any turnover is fetched (a fund new to the universe).
 HISTORY_START = "2024-01-01"
 
@@ -108,21 +109,28 @@ def backfill(start=HISTORY_START):
 
 
 def daily():
+    """日更：已有成交额的基金取最近 15 天，新纳入的取全历史；每 SAVE_EVERY 只落一次盘，
+    被杀也不丢已取的。"""
     old = _load()
     have = set(old["code"].unique()) if not old.empty else set()
     recent = str(pd.Timestamp.today().date() - pd.Timedelta(days=15))
+    codes = universe()
     buf = []
-    for c, ex in universe():
+    for i, (c, ex) in enumerate(codes, 1):
         try:
             df = fetch(c, ex, start=recent if c in have else HISTORY_START)
             if not df.empty:
                 buf.append(df)
         except Exception:
             pass
+        if len(buf) >= SAVE_EVERY:
+            old, buf = _save(pd.concat([old] + buf, ignore_index=True)), []
+        if i % SAVE_EVERY == 0 or i == len(codes):
+            print("##progress %d/%d" % (i, len(codes)), flush=True)
         time.sleep(THROTTLE)
     if buf:
         old = _save(pd.concat([old] + buf, ignore_index=True))
-    print("[amount] 日更完成，最新 %s" % old["date"].max().date())
+    print("[amount] 日更完成，最新 %s" % (old["date"].max().date() if not old.empty else "—"))
     return 0
 
 
