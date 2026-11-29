@@ -1,5 +1,18 @@
 import { useMemo, useState } from "react";
-import { Card, Descriptions, Empty, Select, Space, Tag } from "antd";
+import {
+  Card,
+  DatePicker,
+  Descriptions,
+  Empty,
+  Select,
+  Space,
+  Tag,
+} from "antd";
+import dayjs, { type Dayjs } from "dayjs";
+// The picker names weekdays and months through dayjs, in the panel language.
+import "dayjs/locale/zh-cn";
+import "dayjs/locale/zh-tw";
+import { useNarrow } from "../lib/useNarrow";
 import type { TableColumnsType } from "antd";
 import { FoldSegmented } from "../components/FoldSegmented";
 import { CardTable } from "../components/CardTable";
@@ -18,10 +31,18 @@ import { escapeHtml } from "../lib/html";
 import { arr, fill, fmt, isNum, signed, DASH, type Num } from "../lib/format";
 import {
   catRows as catRowsOf,
-  catWindows,
+  legacyTotals,
+  presetRange,
+  rangeTotals,
+  snapRange,
   YTD,
   type Broad,
 } from "../lib/etfWindows";
+
+/** Windows of the category chart, in trading days; "custom" picks dates. */
+const CAT_PRESETS = ["1", "2", "3", "5", "7", "20"];
+const CUSTOM = "custom";
+const DAY = "YYYY-MM-DD";
 
 const DATA_DATE_KEYS = ["share", "nav", "amount", "index", "margin"] as const;
 
@@ -206,27 +227,50 @@ function EtfBody({
     };
   }, [s, range, v, copy]);
 
-  // Category totals per window: the pipeline sums each fund's flows that lie
-  // wholly inside the window and counts the funds it could not cover.
-  const windows = useMemo(() => catWindows(e.broad, asOf), [e.broad, asOf]);
-  const windowKeys = windows.map((w) => w.key).filter((k) => k !== YTD);
+  // Category totals over the chosen range, summed on the page from the
+  // pipeline's per-fund flows: only values lying wholly inside count, and
+  // funds without shares at either end are named. A summary written before
+  // the pipeline gave them only has 20 days and year to date.
+  // A summary with an empty calendar is treated like one without flows.
+  const flows = arr(e.broad?.flows?.cal).length ? e.broad?.flows : undefined;
+  const cal = useMemo(() => arr(flows?.cal), [flows]);
+  const calDays = useMemo(() => new Set(cal), [cal]);
   const [catWindow, setCatWindow] = useState("20");
-  const shownWindow = windowKeys.includes(catWindow)
-    ? catWindow
-    : (windowKeys.at(-1) ?? "20");
+  const [custom, setCustom] = useState<[string, string] | null>(null);
+  const shownWindow = flows ? catWindow : "20";
+  const catRange = useMemo((): [number, number] | null => {
+    if (!flows) return null;
+    if (shownWindow !== CUSTOM) return presetRange(cal, shownWindow);
+    return custom
+      ? snapRange(cal, custom[0], custom[1])
+      : presetRange(cal, "20");
+  }, [flows, cal, shownWindow, custom]);
   const lastN = (n: string) =>
     n === "1" ? copy.etf_lastDay : fill(copy.etf_lastN, { n });
-  const catRows = useMemo(
-    () =>
-      catRowsOf(
-        arr(e.broad?.cats).filter((name) =>
-          windows.some((w) => w.values && name in w.values),
-        ),
-        windows,
-        shownWindow,
-      ),
-    [e.broad?.cats, windows, shownWindow],
-  );
+  const rangeName =
+    shownWindow !== CUSTOM
+      ? lastN(shownWindow)
+      : catRange
+        ? fill(copy.etf_catRange, {
+            start: cal[catRange[0]],
+            end: cal[catRange[1]],
+          })
+        : copy.etf_catCustom;
+  const catRows = useMemo(() => {
+    const cats = arr(e.broad?.cats);
+    if (!flows)
+      return catRowsOf(
+        cats,
+        legacyTotals(e.broad, "20", asOf),
+        legacyTotals(e.broad, YTD, asOf),
+      );
+    const [ys, ye] = presetRange(cal, YTD);
+    return catRowsOf(
+      cats,
+      catRange ? rangeTotals(flows, cats, catRange[0], catRange[1]) : {},
+      rangeTotals(flows, cats, ys, ye),
+    );
+  }, [e.broad, flows, cal, catRange, asOf]);
   const catGaps = catRows.some((r) => r.missing > 0 || r.ytdMissing > 0);
   const catOption = useMemo(() => {
     const rows = [...catRows].reverse();
@@ -294,7 +338,7 @@ function EtfBody({
             list.find((p) => p.seriesIndex === i)?.marker ?? "";
           return [
             escapeHtml(r.name),
-            line(marker(0), lastN(shownWindow), r.value, r.missing, r.funds),
+            line(marker(0), rangeName, r.value, r.missing, r.funds),
             line(marker(1), copy.etf_ytd, r.ytd, r.ytdMissing, r.ytdFunds),
           ].join("<br/>");
         },
@@ -309,8 +353,15 @@ function EtfBody({
       ],
       xAxis: [
         // One unit name, on the right, for both panels.
-        { type: "value", gridIndex: 0 },
-        { type: "value", name: copy.unit_yi, gridIndex: 1 },
+        // The panels' outer tick labels face each other across the gap;
+        // align them inward so the two never touch at any width.
+        { type: "value", gridIndex: 0, axisLabel: { alignMaxLabel: "right" } },
+        {
+          type: "value",
+          name: copy.unit_yi,
+          gridIndex: 1,
+          axisLabel: { alignMinLabel: "left" },
+        },
       ],
       yAxis: [
         { type: "category", data: names, gridIndex: 0 },
@@ -326,7 +377,7 @@ function EtfBody({
         // The chosen window is solid, year to date (the reference) a lighter
         // fill with an outline; the legend shows the fill, in gray.
         {
-          name: lastN(shownWindow),
+          name: rangeName,
           type: "bar",
           data: rows.map((x) => bar(x.value, x.missing, false)),
           itemStyle: { color: v.series[4] },
@@ -341,7 +392,7 @@ function EtfBody({
         },
       ],
     };
-  }, [catRows, shownWindow, v, copy]);
+  }, [catRows, rangeName, v, copy]);
 
   const kpis: KpiItem[] = [
     {
@@ -467,16 +518,31 @@ function EtfBody({
           kind="wide"
           title={copy.etf_catTitle}
           extra={
-            windowKeys.length > 1 ? (
-              <FoldSegmented
-                label={copy.etf_catWindow}
-                value={shownWindow}
-                onChange={setCatWindow}
-                options={windowKeys.map((n) => ({
-                  label: fill(copy.etf_nDays, { n }),
-                  value: n,
-                }))}
-              />
+            flows ? (
+              // Spaced and wrapping: the two controls never touch.
+              <Space size={8} wrap>
+                <FoldSegmented
+                  label={copy.etf_catWindow}
+                  value={shownWindow}
+                  onChange={setCatWindow}
+                  options={[
+                    ...CAT_PRESETS.map((n) => ({
+                      label: fill(copy.etf_nDays, { n }),
+                      value: n,
+                    })),
+                    { label: copy.etf_catCustom, value: CUSTOM },
+                  ]}
+                />
+                {shownWindow === CUSTOM && (
+                  <CatRangePicker
+                    cal={cal}
+                    calDays={calDays}
+                    range={catRange}
+                    label={copy.etf_catCustom}
+                    onChange={setCustom}
+                  />
+                )}
+              </Space>
             ) : undefined
           }
         >
@@ -592,6 +658,74 @@ function EtfBody({
           />
         </Panel>
       </Panels>
+    </Space>
+  );
+}
+
+/**
+ * A free range of trading days. Only days in the calendar can be picked;
+ * month and year cells stay open (they are disabled only when the whole
+ * month or year is), and a phone gets two single-month pickers instead of
+ * the two-month range panel, which is wider than its screen.
+ */
+function CatRangePicker({
+  cal,
+  calDays,
+  range,
+  label,
+  onChange,
+}: {
+  cal: string[];
+  calDays: Set<string>;
+  range: [number, number] | null;
+  label: string;
+  onChange: (range: [string, string]) => void;
+}) {
+  const narrow = useNarrow();
+  const start = range ? dayjs(cal[range[0]]) : null;
+  const end = range ? dayjs(cal[range[1]]) : null;
+  const bounds = {
+    size: "small" as const,
+    allowClear: false,
+    minDate: dayjs(cal[0]),
+    maxDate: dayjs(cal[cal.length - 1]),
+    disabledDate: (d: Dayjs, info?: { type?: string }) =>
+      (info?.type ?? "date") === "date" && !calDays.has(d.format(DAY)),
+  };
+  if (!narrow)
+    return (
+      <DatePicker.RangePicker
+        {...bounds}
+        aria-label={label}
+        value={[start, end]}
+        onChange={(dates) => {
+          const [a, b] = dates ?? [];
+          if (a && b) onChange([a.format(DAY), b.format(DAY)]);
+        }}
+      />
+    );
+  const pick = (a: Dayjs | null, b: Dayjs | null) => {
+    if (!a || !b) return;
+    onChange(
+      a.isAfter(b)
+        ? [b.format(DAY), a.format(DAY)]
+        : [a.format(DAY), b.format(DAY)],
+    );
+  };
+  return (
+    <Space size={8} wrap>
+      <DatePicker
+        {...bounds}
+        aria-label={label}
+        value={start}
+        onChange={(d) => pick(d, end)}
+      />
+      <DatePicker
+        {...bounds}
+        aria-label={label}
+        value={end}
+        onChange={(d) => pick(start, d)}
+      />
     </Space>
   );
 }

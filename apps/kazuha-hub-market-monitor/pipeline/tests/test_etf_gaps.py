@@ -134,26 +134,18 @@ class Metrics(unittest.TestCase):
         self.assertEqual(s["nf"][-5:-1], [None] * 4)
         self.assertEqual(m["scope"]["merged_days"], 1)
 
-    def test_category_windows_are_trading_days_back_from_the_latest_day(self):
+    def test_category_flows_keep_the_merged_last_value_apart(self):
+        # The page sums any window from these; the last value spans five
+        # trading days, so a window of one to four days cannot use it.
         m = self.run_metrics()
-        w = {x["key"]: x for x in m["broad"]["windows"]}
-        self.assertEqual(list(w), ["1", "2", "3", "5", "7", "20", "ytd"])
-        self.assertEqual(w["5"]["start"], str(self.cal[-5].date()))
-        self.assertEqual(w["5"]["end"], str(self.cal[-1].date()))
-        self.assertEqual(w["5"]["days"], 5)
-        self.assertEqual(w["ytd"]["start"], str(self.cal[self.cal.year == self.cal[-1].year][0].date()))
-
-    def test_a_short_window_inside_a_merged_value_has_no_value(self):
-        # The last value spans five trading days: one, two or three days
-        # cannot be told apart from it, so they show nothing, not 1387.5.
-        m = self.run_metrics()
-        w = {x["key"]: x for x in m["broad"]["windows"]}
-        for k in ("1", "2", "3"):
-            self.assertIsNone(w[k]["values"]["沪深300"], k)
-            self.assertEqual(w[k]["missing"]["沪深300"], 1, k)
-        self.assertEqual(w["5"]["values"]["沪深300"], 1387.5)
-        self.assertEqual(w["5"]["missing"]["沪深300"], 0)
-        self.assertAlmostEqual(w["20"]["values"]["沪深300"], m["current"]["last20"], delta=0.5)
+        f = m["broad"]["flows"]
+        cal = f["cal"]
+        self.assertEqual(cal[-1], str(self.cal[-1].date()))
+        n = len(cal) - 1
+        self.assertEqual(f["merged"]["沪深300"], [[n - 4, n, 1387.5]])
+        self.assertEqual(f["single"]["沪深300"][-5:], [None] * 5)
+        self.assertEqual(f["funds"], [{"cat": "沪深300", "ex": "SH", "first": -1, "last": n,
+                                       "gaps": [[n - 4, n]]}])
 
 
 @unittest.skipIf(pd is None, "pandas not installed")
@@ -177,9 +169,9 @@ COLS = ["date", "code", "flow", "span", "cat", "ex"]
 
 
 @unittest.skipIf(pd is None, "pandas not installed")
-class CategoryWindows(unittest.TestCase):
-    """Per-category window totals count only flows whose whole span lies
-    inside the window, and say how many funds the window misses."""
+class CategoryFlows(unittest.TestCase):
+    """What the page needs to total any window: per-category single-day sums,
+    merged values with the days they span, and each fund's observed days."""
 
     def setUp(self):
         import metrics
@@ -187,91 +179,57 @@ class CategoryWindows(unittest.TestCase):
         self.dates = pd.DatetimeIndex(days(10))
         d = self.dates
         rows = [(d[i], "510300", 10.0, 1, "沪深300", "SH") for i in range(1, 10)]
-        # A Shenzhen fund seen on days 0, 3 and 8: nothing yet for day 9.
         rows += [(d[3], "159919", 30.0, 3, "沪深300", "SZ"), (d[8], "159919", 50.0, 5, "沪深300", "SZ")]
-        # A Shenzhen-only category whose last value spans six days.
-        rows += [(d[3], "159915", 3.0, 3, "创业板指", "SZ"), (d[9], "159915", 60.0, 6, "创业板指", "SZ")]
+        rows += [(d[9], "159915", 60.0, 2, "创业板指", "SZ")]
         self.flow = pd.DataFrame(rows, columns=COLS)
 
-    def windows(self, ns, **kw):
-        got = self.metrics.category_windows(self.flow, self.dates, ["沪深300", "创业板指"], ns, **kw)
-        return {w["key"]: w for w in got}
+    def flows(self, dates=None):
+        return self.metrics.category_flows(self.flow, self.dates if dates is None else dates,
+                                           ["沪深300", "创业板指"])
 
-    def test_one_day(self):
-        w = self.windows([1])["1"]
-        self.assertEqual((w["start"], w["end"]), (str(self.dates[9].date()),) * 2)
-        self.assertEqual(w["values"], {"沪深300": 10.0, "创业板指": None})
-        self.assertEqual(w["missing"], {"沪深300": 1, "创业板指": 1})
-        self.assertEqual(w["funds"], {"沪深300": 2, "创业板指": 1})
+    def test_single_days_and_merged_values_are_apart(self):
+        f = self.flows()
+        self.assertEqual(f["cal"], [str(x.date()) for x in self.dates])
+        self.assertEqual(f["single"]["沪深300"], [None] + [10.0] * 9)
+        self.assertEqual(f["single"]["创业板指"], [None] * 10)
+        self.assertEqual(f["merged"]["沪深300"], [[1, 3, 30.0], [4, 8, 50.0]])
+        self.assertEqual(f["merged"]["创业板指"], [[8, 9, 60.0]])
 
-    def test_a_value_reaching_before_the_window_is_left_out(self):
-        w = self.windows([2])["2"]
-        self.assertEqual(w["values"]["沪深300"], 20.0)       # not 70 with the merged 50
-        self.assertEqual(w["missing"]["沪深300"], 1)
+    def test_funds_carry_first_and_last_observation_and_gaps(self):
+        f = self.flows()
+        self.assertEqual(f["funds"], [
+            {"cat": "创业板指", "ex": "SZ", "first": 7, "last": 9, "gaps": [[8, 9]]},
+            {"cat": "沪深300", "ex": "SZ", "first": 0, "last": 8, "gaps": [[1, 3], [4, 8]]},
+            {"cat": "沪深300", "ex": "SH", "first": 0, "last": 9, "gaps": []},
+        ])
 
-    def test_a_value_whose_whole_span_is_inside_counts(self):
-        w = self.windows([7])["7"]
-        self.assertEqual(w["values"], {"沪深300": 120.0, "创业板指": 60.0})
-        # 159919 has no day-9 share yet; 159915's day-3 value reaches day 1.
-        self.assertEqual(w["missing"], {"沪深300": 1, "创业板指": 1})
+    def test_a_flow_on_a_day_outside_the_index_calendar_keeps_its_day(self):
+        f = self.flows(self.dates.delete(8))
+        self.assertIn(str(self.dates[8].date()), f["cal"])
+        self.assertEqual(len(f["cal"]), 10)
 
-    def test_a_fully_observed_window_misses_nothing(self):
-        self.flow = self.flow[self.flow["code"] == "510300"]
-        w = self.windows([9])["9"]
-        self.assertEqual(w["values"], {"沪深300": 90.0, "创业板指": None})
-        self.assertEqual(w["missing"], {"沪深300": 0, "创业板指": 0})
-        self.assertEqual(w["funds"], {"沪深300": 1, "创业板指": 0})
+    def test_nothing_after_the_last_index_day(self):
+        f = self.flows(self.dates[:-1])
+        self.assertEqual(f["cal"][-1], str(self.dates[8].date()))
+        self.assertEqual(f["merged"]["创业板指"], [])
 
-    def test_a_fund_its_exchange_left_behind_is_gone_but_its_flows_stay(self):
-        # 159919 stopped on day 3 while 159915, also Shenzhen, reached day 9:
-        # more than two days behind its exchange, it is no longer expected,
-        # yet the flows it had still count.
-        self.flow = self.flow[~((self.flow["code"] == "159919") & (self.flow["date"] == self.dates[8]))]
-        w = self.windows([1, 9], stale=2)
-        self.assertEqual(w["1"]["funds"]["沪深300"], 1)
-        self.assertEqual(w["1"]["missing"]["沪深300"], 0)
-        self.assertEqual(w["9"]["values"]["沪深300"], 120.0)    # 90 + 159919's 30
+    def test_a_span_counted_on_another_calendar_starts_after_the_previous_share(self):
+        # flow.py counts spans on its own calendar: one day more than here
+        # (day 6 is missing from both the index and the flows).
+        self.flow = self.flow[self.flow["date"] != self.dates[6]]
+        self.flow.loc[(self.flow["code"] == "159919") & (self.flow["date"] == self.dates[8]), "span"] = 5
+        f = self.flows(self.dates.delete(6))
+        self.assertIn([4, 7, 50.0], f["merged"]["沪深300"])   # from right after day 3, not day 3
+        sz = [x for x in f["funds"] if x["ex"] == "SZ" and x["cat"] == "沪深300"][0]
+        self.assertEqual(sz["gaps"], [[1, 3], [4, 7]])
 
-    def test_a_whole_exchange_behind_is_a_gap_not_gone_funds(self):
-        # No Shenzhen share since day 3 at all: the funds are missing, not gone.
-        self.flow = self.flow[self.flow["date"] <= self.dates[3]].copy()
-        self.flow = pd.concat([self.flow, pd.DataFrame(
-            [(self.dates[i], "510300", 10.0, 1, "沪深300", "SH") for i in range(4, 10)], columns=COLS)])
-        w = self.windows([1], stale=2)["1"]
-        self.assertEqual(w["missing"], {"沪深300": 1, "创业板指": 1})
-
-    def test_shares_first_seen_after_the_window_start_do_not_cover_it(self):
-        # Shenzhen snapshots began on day 6: three days of flow are not the
-        # year to date, nor seven days.
-        self.flow = pd.DataFrame([(self.dates[i], "159915", 1.0, 1, "创业板指", "SZ") for i in (7, 8, 9)]
-                                 + [(self.dates[i], "510300", 1.0, 1, "沪深300", "SH") for i in range(1, 10)],
-                                 columns=COLS)
-        w = self.windows([3, 7, "ytd"])
-        self.assertEqual(w["3"]["missing"]["创业板指"], 0)
-        self.assertEqual(w["7"]["values"]["创业板指"], 3.0)
-        self.assertEqual(w["7"]["missing"]["创业板指"], 1)
-        self.assertEqual(w["ytd"]["missing"]["创业板指"], 1)
-        # The fund seen from day 0 covers every window.
-        self.assertEqual(w["ytd"]["missing"]["沪深300"], 0)
-
-    def test_a_flow_on_a_day_outside_the_index_calendar_still_counts(self):
-        dates = self.dates.delete(8)                  # no index/turnover on day 8
-        got = self.metrics.category_windows(self.flow, dates, ["沪深300"], [2])
-        # Day 8 sits between the window's two days: its 10 is inside.
-        self.assertEqual(got[0]["values"]["沪深300"], 30.0)
-
-    def test_an_old_flow_table_without_spans_is_read_as_single_days(self):
+    def test_an_old_flow_table_without_spans_still_finds_its_gaps(self):
+        # The gap between two shares is known from the days themselves; only
+        # a fund's first value has no earlier share to measure from.
         self.flow = self.flow.drop(columns=["span"])
-        self.assertEqual(self.windows([2])["2"]["values"]["沪深300"], 70.0)
-
-    def test_year_to_date_starts_at_the_first_day_of_the_latest_year(self):
-        self.dates = pd.DatetimeIndex(days(6, "2026-12-29"))
-        self.flow = pd.DataFrame([(d, "510300", 1.0, 1, "沪深300", "SH") for d in self.dates[1:]],
-                                 columns=COLS)
-        w = self.windows(["ytd"])["ytd"]
-        self.assertEqual(w["start"], "2027-01-01")
-        self.assertEqual(w["days"], 3)
-        self.assertEqual(w["values"]["沪深300"], 3.0)
+        f = self.flows()
+        self.assertEqual(f["merged"]["沪深300"], [[4, 8, 50.0]])
+        self.assertEqual(f["single"]["沪深300"][3], 40.0)
 
 
 @unittest.skipIf(pd is None, "pandas not installed")
