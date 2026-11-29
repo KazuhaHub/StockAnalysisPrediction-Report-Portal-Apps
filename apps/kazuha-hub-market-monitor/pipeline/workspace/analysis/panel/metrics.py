@@ -8,9 +8,10 @@
   · 口径已验证：沪市 11 只核心 ETF 与外部 Choice 口径相关系数 1.0000、MAE 0.002~0.003 亿元。
 
 覆盖范围与已知限制：
-  · 沪市 117 只宽基 ETF，2024-01-02 起完整历史；
+  · 沪市宽基 ETF 2024-01-02 起完整历史（新纳入的基金首次日更时回补）；
   · 深市份额交易所不提供历史回溯（fund_etf_scale_szse 只返回最新快照），只能逐日累积，
-    因此分类中「创业板指 / 创业板50 / 国证2000」在深市数据累积够之前为空。
+    因此深市基金在快照累积够之前没有历史：「创业板指 / 创业板50 / 国证2000」为空，
+    「中证A50 / 双创50 / 其他宽基」里的深市基金从纳入当天起才有。
 
 口径约定：
   · 事件 = 沪市宽基合计单日净流入 > 100 亿元（占样本 8.2%，接近上十分位）
@@ -35,7 +36,8 @@ ROLL_WIN = 120          # 滚动回归窗口
 CAT_COLORS = {
     "沪深300": "#c0392b", "中证A500": "#e67e22", "中证500": "#d4ac0d",
     "中证1000": "#27ae60", "中证2000": "#16a085", "科创50": "#2980b9",
-    "科创200": "#5dade2",
+    "科创100": "#0d47a1", "科创200": "#5dade2", "科创综指": "#9575cd",
+    "中证A50": "#ffcc80",
     "创业板指": "#8e44ad", "上证50": "#34495e", "创业板50": "#c2185b",
     "双创50": "#00838f", "国证2000": "#6d4c41", "其他宽基": "#7f8c8d",
 }
@@ -141,7 +143,18 @@ def event_stats(px, mask, h, gap=CLUSTER_GAP):
             "t_excess": round(float(tex), 2) if np.isfinite(tex) else None}
 
 
-def category_flows(flow, dates, cats):
+def seeded_codes(path=None):
+    """Funds whose Shanghai share history the store holds from listing (or from
+    the start of the data): the seeded list of feed/shares.py's marker. No
+    marker: none known."""
+    path = path or os.path.join(DATA, "shares_seeded.json")
+    if not os.path.exists(path):
+        return set()
+    with open(path, encoding="utf-8") as fh:
+        return set(json.load(fh).get("seeded") or [])
+
+
+def category_flows(flow, dates, cats, listed=None):
     """页面按任意时间段合计分类净流入所需的数据（窗口与自定义区间都在页面上算）。
 
     份额缺口让分类日序列（flow_bycat）没法直接切短窗口：深市漏掉的快照在那里是 0，
@@ -150,7 +163,9 @@ def category_flows(flow, dates, cats):
       · single[cat][i]：第 i 天 span=1 的净流入合计，没有则为 null；
       · merged[cat]：[from, p, flow]，跨 from..p 的合并值（只有整段都在区间里才计入）；
       · funds：每只基金 {cat, ex, first, last, gaps}，first/last 是第一次/最后一次份额观测的
-        位置（first 为 -1 表示数据开始前就有），gaps 是 [from, p]（from..p-1 没有份额）。
+        位置（first 为 -1 表示数据开始前就有），gaps 是 [from, p]（from..p-1 没有份额）；
+        listed：沪市基金在 `listed` 里（份额库有它上市以来的全部份额）时为 true，
+        页面据此把区间里的第一次份额当成上市，而不是缺数据。
     页面据此判断一个区间里哪些基金没被完整观测到。
     """
     f = flow[flow["cat"].isin(cats)].copy()
@@ -179,9 +194,12 @@ def category_flows(flow, dates, cats):
         merged[c] = [[int(a), int(b), num(x, 2)] for (cc, a, b), x in many.items() if cc == c]
     funds = []
     for code, g in f.sort_values("p").groupby("code"):
-        funds.append({"cat": g["cat"].iloc[0], "ex": str(g["ex"].iloc[0]),
-                      "first": int(g["from"].min()) - 1, "last": int(g["p"].max()),
-                      "gaps": [[int(a), int(b)] for a, b in zip(g["from"], g["p"]) if a < b]})
+        fund = {"cat": g["cat"].iloc[0], "ex": str(g["ex"].iloc[0]),
+                "first": int(g["from"].min()) - 1, "last": int(g["p"].max()),
+                "gaps": [[int(a), int(b)] for a, b in zip(g["from"], g["p"]) if a < b]}
+        if listed and code in listed and fund["ex"] == "SH":
+            fund["listed"] = True
+        funds.append(fund)
     return {"cal": [str(d.date()) for d in cal], "single": single, "merged": merged, "funds": funds}
 
 def main():
@@ -427,7 +445,7 @@ def main():
         "cats_empty": [c for c in CAT_COLORS if c not in keep],
     }
     # 分类按任意时间段合计（页面上的窗口与自定义区间）：单日值、合并值与各基金的观测
-    M["broad"]["flows"] = category_flows(flow, nf.index, keep)
+    M["broad"]["flows"] = category_flows(flow, nf.index, keep, listed=seeded_codes())
 
     # ---------- 7. 两融（全市场） ----------
     if not md.empty:

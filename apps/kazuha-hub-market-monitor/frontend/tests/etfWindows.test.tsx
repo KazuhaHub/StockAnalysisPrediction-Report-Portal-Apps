@@ -161,6 +161,25 @@ test("shares first seen after the start do not cover the range", () => {
   ).toBe(0);
 });
 
+test("a fund listed inside the range is not missing before it existed", () => {
+  // A fund whose whole history the store holds (listed) did not exist before
+  // its first share. Without the mark (a Shenzhen fund, whose first share may
+  // only be when snapshots began, or a Shanghai fund still being seeded) the
+  // same start still counts as missing.
+  const f = sample();
+  f.funds.push({
+    cat: "创业板指",
+    ex: "SH",
+    first: 6,
+    last: 9,
+    gaps: [],
+    listed: true,
+  });
+  expect(rangeTotals(f, cats, 3, 9).创业板指.missing).toBe(1); // 159915 only
+  f.funds[3] = { ...f.funds[3], listed: undefined };
+  expect(rangeTotals(f, cats, 3, 9).创业板指.missing).toBe(2);
+});
+
 test("a range from the first day of the data needs shares from that day on", () => {
   // Every fund here was first seen on day 0: nothing precedes it.
   const t = rangeTotals(sample(), cats, 0, 4);

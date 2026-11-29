@@ -1,6 +1,7 @@
 """ETF flows across days without share data: the SSE gap is backfilled, a
 change that still spans several trading days is a merged value, and merged
 values stay out of single-day statistics."""
+import csv
 import datetime as dt
 import json
 import os
@@ -187,6 +188,23 @@ class CategoryFlows(unittest.TestCase):
         return self.metrics.category_flows(self.flow, self.dates if dates is None else dates,
                                            ["沪深300", "创业板指"])
 
+    def test_a_fund_with_its_whole_history_says_so(self):
+        # Only funds the share store holds from listing (seeded) are marked:
+        # the page may then take a first share inside a range as the listing.
+        f = self.metrics.category_flows(self.flow, self.dates, ["沪深300", "创业板指"],
+                                        listed={"510300", "159915"})
+        mark = {x["ex"] + x["cat"] + str(x["first"]): x.get("listed", False) for x in f["funds"]}
+        self.assertEqual(sorted(mark.values()), [False, False, True])
+        self.assertTrue(all("listed" not in x for x in self.flows()["funds"]))
+
+    def test_the_seeded_funds_are_read_from_the_share_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "shares_seeded.json")
+            self.assertEqual(self.metrics.seeded_codes(path), set())
+            with open(path, "w") as fh:
+                json.dump({"seeded": ["510300"], "pending": ["589200"], "done": None}, fh)
+            self.assertEqual(self.metrics.seeded_codes(path), {"510300"})
+
     def test_single_days_and_merged_values_are_apart(self):
         f = self.flows()
         self.assertEqual(f["cal"], [str(x.date()) for x in self.dates])
@@ -299,14 +317,63 @@ class Universe(unittest.TestCase):
                          {r["基金代码"]: "科创200" for r in tracks})
 
 
+# Broad-index ETFs by the index they track, as curated in universe.csv.
+# Enhanced, dividend, free-cash-flow, sector and style variants stay 非宽基.
+BROAD = {
+    "科创100": "588030 588120 588190 588210 588220 588800 588880 588900 588980 589270 589950 589980",
+    "科创综指": "589000 589050 589060 589080 589300 589500 589580 589600 589630 589660 589680 "
+               "589770 589800 589860 589880 589890 589900 589990",
+    "双创50": "588300 588310 588330 588350 588360 588380 588390 588400 588660 "
+             "159012 159603 159780 159781 159782 159783",
+    "中证A50": "512240 512250 560350 560820 561230 561750 562890 563080 563350 "
+              "159136 159390 159591 159592 159593 159595 159596",
+    "创业板指": "159808",
+    "其他宽基": (
+        "510020 510130 530100 530530 "                                   # 上证超大盘、中盘、580
+        "512150 512550 560050 563000 159601 159602 "                     # 富时 / MSCI 中国A50
+        "512060 512910 560380 561180 561200 561770 561880 562000 "       # 中证A100
+        "159627 159630 159631 159661 159686 159923 "
+        "515440 561730 561890 563330 159066 159078 "                     # 中证A股
+        "159211 159212 159216 159219 159576 159706 159716 159721 159901 159961 159970 159975 "  # 深证100
+        "512090 512160 512180 512360 512380 512520 512990 515160 515770 "  # MSCI 中国A股国际通
+        "159902 "                                                         # 中小企业100
+        "159150 159350 159578 159903 159943 159912 "                     # 深证50、主板50、成指、300
+        "159287 159288 159289 159295 159541 159563 "                     # 创业板综指
+        "159270 159571 159572 159573 159575 159814 159991"),             # 创业板200、创业板大盘
+}
+
+
+class BroadUniverse(unittest.TestCase):
+    def test_each_broad_index_fund_is_in_its_category(self):
+        with open(PANEL / "feed" / "universe.csv", encoding="utf-8-sig") as fh:
+            got = {r["基金代码"]: r["cat"] for r in csv.DictReader(fh)}
+        want = {c: cat for cat, codes in BROAD.items() for c in codes.split()}
+        self.assertEqual({c: got.get(c) for c in want}, want)
+        # Categories listed whole hold nothing else (no enhanced or stray fund).
+        for cat in ("科创100", "科创综指", "双创50", "中证A50"):
+            self.assertEqual(sorted(c for c, x in got.items() if x == cat), sorted(BROAD[cat].split()))
+
+    def test_every_category_in_the_table_is_one_the_flows_keep(self):
+        # flow.py reindexes the category table by CATS: a name missing there
+        # (a typo in the CSV) would drop silently from the category figures.
+        import ast
+        src = (PANEL / "feed" / "flow.py").read_text(encoding="utf-8")
+        cats = ast.literal_eval(src.split("CATS = ", 1)[1].split("]", 1)[0] + "]")
+        with open(PANEL / "feed" / "universe.csv", encoding="utf-8-sig") as fh:
+            used = {r["cat"] for r in csv.DictReader(fh)} - {"非宽基"}
+        self.assertEqual(used, set(cats))
+
+
 @unittest.skipIf(pd is None, "pandas not installed")
 class NewCategory(unittest.TestCase):
-    def test_star_market_200_is_listed_and_coloured(self):
+    def test_new_categories_are_listed_and_coloured(self):
         import flow
         import metrics
-        self.assertIn("科创200", flow.CATS)
-        self.assertLess(flow.CATS.index("科创200"), flow.CATS.index("其他宽基"))
-        self.assertIn("科创200", metrics.CAT_COLORS)
+        for cat in ("科创200", "科创100", "科创综指", "中证A50"):
+            self.assertIn(cat, flow.CATS)
+            self.assertLess(flow.CATS.index(cat), flow.CATS.index("其他宽基"))
+            self.assertIn(cat, metrics.CAT_COLORS)
+        self.assertEqual(set(flow.CATS), set(metrics.CAT_COLORS))
         self.assertEqual(len(set(metrics.CAT_COLORS.values())), len(metrics.CAT_COLORS))
 
 
@@ -404,6 +471,29 @@ class SeedNewCodes(unittest.TestCase):
                 patch.object(self.shares, "fill_gaps", lambda old, upto: (old, [])):
             self.shares.daily()
         self.assertTrue(set(self.cal) <= set(self.held("589200")))
+
+
+@unittest.skipIf(pd is None, "pandas not installed")
+class AmountForNewCodes(unittest.TestCase):
+    def test_a_fund_without_turnover_gets_its_history_others_the_last_days(self):
+        import amount
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = os.path.join(tmp.name, "amount.parquet")
+        pd.DataFrame({"date": pd.to_datetime([dt.date.today()]), "code": ["510300"],
+                      "amount": [1.0]}).to_parquet(store, index=False)
+        calls = {}
+
+        def fetch(code, ex, start="2024-01-01"):
+            calls[code] = start
+            return pd.DataFrame({"date": pd.to_datetime([dt.date.today()]), "code": [code],
+                                 "amount": [1.0]})
+        with patch.object(amount, "STORE", store), patch.object(amount, "THROTTLE", 0), \
+                patch.object(amount, "fetch", fetch), \
+                patch.object(amount, "universe", lambda: [("510300", "SH"), ("589200", "SH")]):
+            amount.daily()
+        self.assertEqual(calls["589200"], amount.HISTORY_START)
+        self.assertGreater(calls["510300"], amount.HISTORY_START)
 
 
 @unittest.skipIf(pd is None, "pandas not installed")

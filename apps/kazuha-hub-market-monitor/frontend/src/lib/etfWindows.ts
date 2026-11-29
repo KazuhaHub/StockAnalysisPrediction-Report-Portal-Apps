@@ -15,13 +15,15 @@ export type CatFlows = {
   /** [from, to, flow]: a merged value spanning days from..to. */
   merged: Record<string, [number, number, Num][]>;
   /** A fund: shares on `first` (-1: before the data began) and on every
-   * day up to `last` except from..to-1 of each gap [from, to]. */
+   * day up to `last` except from..to-1 of each gap [from, to]. listed: the
+   * store holds its shares since listing, so it did not exist before `first`. */
   funds: {
     cat: string;
     ex: string;
     first: number;
     last: number;
     gaps: [number, number][];
+    listed?: boolean;
   }[];
 };
 
@@ -96,9 +98,13 @@ export function rangeTotals(
         }
       const mine = expected.filter((f) => f.cat === c);
       // Nothing precedes the first day of the data: a range starting there
-      // only needs the fund's shares from that day on.
+      // only needs the fund's shares from that day on. A listed fund (its
+      // shares held since listing) first seen inside the range did not exist
+      // before it; any other fund's first share may only be when the store
+      // began holding it (Shenzhen snapshots, a Shanghai fund being seeded).
       const atStart = (f: Fund) =>
-        s === 0 ? f.first <= 0 : observed(f, s - 1);
+        (f.listed === true && f.first >= s - 1) ||
+        (s === 0 ? f.first <= 0 : observed(f, s - 1));
       const missing = mine.filter(
         (f) => !(atStart(f) && observed(f, e)),
       ).length;

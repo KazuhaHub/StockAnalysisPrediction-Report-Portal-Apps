@@ -29,7 +29,7 @@ THROTTLE = 0.45
 
 
 def universe():
-    """宽基 ETF 池：215 只，13 类。"""
+    """宽基 ETF 池：320 只，16 类。"""
     u = pd.read_csv(UNIV, dtype={"基金代码": str})
     return u[u["cat"] != "非宽基"][["基金代码", "ex", "cat", "name"]]
 
