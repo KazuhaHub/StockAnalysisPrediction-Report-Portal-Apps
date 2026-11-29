@@ -14,6 +14,7 @@
 """
 import os
 import sys
+import json
 import time
 import datetime as dt
 
@@ -28,7 +29,7 @@ THROTTLE = 0.45
 
 
 def universe():
-    """宽基 ETF 池：203 只，12 类。"""
+    """宽基 ETF 池：320 只，16 类。"""
     u = pd.read_csv(UNIV, dtype={"基金代码": str})
     return u[u["cat"] != "非宽基"][["基金代码", "ex", "cat", "name"]]
 
@@ -228,9 +229,91 @@ def fill_gaps(old, upto, calendar=None, lookback=GAP_LOOKBACK_DAYS, fetch=None):
     return old, filled
 
 
+SEED_CHUNK = 40   # days fetched between saves while seeding new funds
+
+
+def _seed_path():
+    return os.path.splitext(STORE)[0] + "_seeded.json"
+
+
+def _save_seed(state):
+    tmp = _seed_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False)
+    os.replace(tmp, _seed_path())
+
+
+def seed_new_codes(old, fetch=None, held=None):
+    """Give a Shanghai fund newly added to the universe the share history the
+    store holds for the others. The daily run and the gap fill only fetch days
+    the store lacks altogether, so without this a new fund would start on the
+    day it was added.
+
+    A marker beside the store lists the funds already seeded; without one, the
+    funds holding Shanghai shares in `held` (the store as the run found it,
+    before today's shares were added; default `old`) count as seeded. Each day the store holds is
+    fetched once for the pending funds (fund_etf_scale_sse gives every fund of a
+    day in one request), and progress is saved every SEED_CHUNK days, so a run
+    that is killed resumes after the last saved day. A fund with no shares on a
+    day (not listed yet) is done all the same and not asked for again; a day
+    the source does not give at all stays pending and is asked for on the
+    next run, before the funds count as seeded."""
+    fetch = fetch or fetch_sse
+    uni = universe()
+    codes = set(uni.loc[uni["ex"] == "SH", "基金代码"])
+    sh = old[old["ex"] == "SH"]
+    if os.path.exists(_seed_path()):
+        with open(_seed_path(), encoding="utf-8") as fh:
+            state = json.load(fh)
+    else:
+        base = old if held is None else held
+        state = {"seeded": sorted(set(base.loc[base["ex"] == "SH", "code"]) & codes),
+                 "pending": [], "done": None}
+    seeded = set(state["seeded"])
+    pending = (set(state["pending"]) | codes) - seeded
+    if not pending:
+        _save_seed({"seeded": sorted(seeded), "pending": [], "done": None})
+        return old
+    if pending != set(state["pending"]):
+        state["done"] = None   # a different set of funds: start the pass again
+        state["failed"] = []
+    state["pending"] = sorted(pending)
+    _save_seed(state)
+    done = state["done"]
+    failed = set(state.get("failed") or [])
+    todo = [d for d in sorted(set(sh["date"].dt.date))
+            if done is None or str(d) > done or str(d) in failed]
+    state["failed"] = sorted(failed)
+    print("[shares] 新纳入沪市基金 %d 只（%s），回补 %d 个交易日"
+          % (len(pending), "、".join(sorted(pending)), len(todo)))
+    for i in range(0, len(todo), SEED_CHUNK):
+        got = []
+        for d in todo[i:i + SEED_CHUNK]:
+            df = fetch(d)
+            if df is None or df.empty:
+                failed.add(str(d))
+            else:
+                failed.discard(str(d))
+                df = df[df["code"].isin(pending)]
+                if not df.empty:
+                    got.append(df)
+            time.sleep(THROTTLE)
+        if got:
+            old = _append(old, pd.concat(got, ignore_index=True))
+        state["done"] = max(state["done"] or "", str(todo[i:i + SEED_CHUNK][-1]))
+        state["failed"] = sorted(failed)
+        _save_seed(state)
+    if failed:
+        print("[shares] 新基金回补：%d 个交易日源站没给，下次再试" % len(failed), file=sys.stderr)
+        return old
+    _save_seed({"seeded": sorted(seeded | pending), "pending": [], "done": None})
+    return old
+
+
 def daily():
     """日更：抓当日两市。上交所若未披露（T 日盘后）会自动跳过沪市。"""
     old = _load()
+    held = old
     today = dt.date.today()
     uni = universe()
     sh_codes = set(uni.loc[uni["ex"] == "SH", "基金代码"])
@@ -282,6 +365,10 @@ def daily():
     except Exception as e:
         filled = []
         print("[shares] 缺口回补失败：%s" % e, file=sys.stderr)
+    try:
+        old = seed_new_codes(old, held=held)
+    except Exception as e:
+        print("[shares] 新基金回补失败：%s" % e, file=sys.stderr)
     return 0 if got or filled else 1
 
 

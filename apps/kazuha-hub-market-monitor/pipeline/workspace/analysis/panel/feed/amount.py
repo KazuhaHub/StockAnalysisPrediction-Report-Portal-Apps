@@ -25,6 +25,8 @@ UNIV = os.path.join(HERE, "universe.csv")
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 THROTTLE = 0.12
+# How far back a fund without any turnover is fetched (a fund new to the universe).
+HISTORY_START = "2024-01-01"
 
 
 def universe():
@@ -80,7 +82,7 @@ def fetch(code, ex, start="2024-01-01"):
     return pd.DataFrame(out)
 
 
-def backfill(start="2024-01-01"):
+def backfill(start=HISTORY_START):
     old = _load()
     have = set(old["code"].unique()) if not old.empty else set()
     todo = [c for c, e in universe() if c not in have]
@@ -107,10 +109,12 @@ def backfill(start="2024-01-01"):
 
 def daily():
     old = _load()
+    have = set(old["code"].unique()) if not old.empty else set()
+    recent = str(pd.Timestamp.today().date() - pd.Timedelta(days=15))
     buf = []
     for c, ex in universe():
         try:
-            df = fetch(c, ex, start=str(pd.Timestamp.today().date() - pd.Timedelta(days=15)))
+            df = fetch(c, ex, start=recent if c in have else HISTORY_START)
             if not df.empty:
                 buf.append(df)
         except Exception:

@@ -28,6 +28,8 @@ HEAD = {"Referer": "https://fundf10.eastmoney.com/",
         "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")}
 THROTTLE = 0.25
+# How far back a fund without any NAV is fetched (a fund new to the universe).
+HISTORY_START = "2024-01-01"
 
 
 def universe():
@@ -89,7 +91,7 @@ def fetch(code, max_pages=400, stop_before=None):
     return pd.DataFrame(out)
 
 
-def backfill(start="2024-01-01"):
+def backfill(start=HISTORY_START):
     old = _load()
     have = set(old["code"].unique()) if not old.empty else set()
     codes = universe()
@@ -127,8 +129,11 @@ def daily():
         try:
             # 一页 20 条（约 4 周）；应用停过几周时多翻几页，把缺口补上
             seen = last.get(c)
-            gap_days = (pd.Timestamp.today() - seen).days if seen is not None and pd.notna(seen) else 28
-            df = fetch(c, max_pages=min(6, 1 + gap_days // 28))
+            if seen is None or pd.isna(seen):
+                df = fetch(c, stop_before=HISTORY_START)
+            else:
+                gap_days = (pd.Timestamp.today() - seen).days
+                df = fetch(c, max_pages=min(6, 1 + gap_days // 28))
             if not df.empty:
                 buf.append(df)
         except Exception as e:

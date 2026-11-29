@@ -10,11 +10,12 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@portal-app/sdk": "*",
     "antd": "6.6.5",
+    "dayjs": "1.11.23",
     "echarts": "6.1.0",
     "react": "19.3.0",
-    "react-dom": "19.3.0",
-    "@portal-app/sdk": "*"
+    "react-dom": "19.3.0"
   },
   "devDependencies": {
     "@testing-library/react": "16.3.3",
