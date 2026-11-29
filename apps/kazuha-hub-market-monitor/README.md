@@ -279,8 +279,9 @@ Our changes to it: bars are read as wide panels straight from the store
 (momentum, volatility, beta, moving averages, breadth, the health check's and
 the backtest's forward returns) is measured on back-adjusted closes while
 price levels (PE, PB, size, turnover) use traded prices, the HTML build is
-skipped, dividends are not fetched from eastmoney, a missing `dividends.csv`
-leaves yields unknown rather than zero, and the optional steps' outputs are
+skipped, dividends come from the bar store (below) instead of eastmoney, a
+stock the store has not scanned over the trailing year has an unknown yield
+rather than zero, and the optional steps' outputs are
 removed before each run so an earlier run's are never republished. Checked
 when the package was ported (not in CI): on a synthetic store without
 ex-dates, where traded and adjusted returns coincide, the output equals the
@@ -289,10 +290,15 @@ on a synthetic store (`tests/synth.py`).
 
 Data the chain reads from `work/workspace/panorama/data/` that no job writes:
 `panel.json`, `fundamentals_latest.json`, `industry.json`, `mktcap_tx.csv`
-(seeded once), and since 2026-11-28 `dividends.csv` (cash-dividend events
-by ex-date; without it dividend yields are unknown, the dividend strategy
-ranks nobody and DDM is unused; a one-time seed goes stale as its events
-leave the 12-month window). `params.json` is optional (the defaults are
+(seeded once). Cash-dividend events come from the marketdata job:
+`MarketData/dividends.py` keeps `dividends.parquet` and a per-stock scan
+range next to the bars, filled from Tencent's unadjusted kline (its ex-date
+rows carry the cash per 10 shares) for the stocks whose adjustment factor
+moved, plus up to 1,000 never-scanned stocks a night until the market is
+covered (`dividends.py backfill` does it in one go). Panorama reads the store
+when it has a scan file and falls back to the package's `dividends.csv`
+otherwise; a stock outside its scan range, or scanned more than 7 days
+before the as-of date, has an unknown yield. `params.json` is optional (the defaults are
 the old constants). `timing` reads `data/timing_src/` and fetches it with
 akshare from legulegu, a host the app has not reviewed; without either it
 writes no position gauge and the run goes on.

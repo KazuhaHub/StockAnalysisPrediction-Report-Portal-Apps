@@ -11,6 +11,7 @@
     payout(d) = Σ dps(同上) / eps_ttm(d)
 只用真实派到账的现金（除权日为准），不看预案，因此任何历史调仓点都不会前视。
 """
+import json
 import os
 
 import numpy as np
@@ -18,17 +19,64 @@ import pandas as pd
 
 D = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(D, "data")
+# Ours: the market-monitor app keeps the events next to the bars
+# (MarketData/dividends.py, from Tencent's kline) with a per-code scan range.
+MD = os.environ.get("MARKET_DATA_HOME") or os.path.expanduser("~/MarketData")
+STORE_EVENTS = os.path.join(MD, "dividends.parquet")
+STORE_SCAN = os.path.join(MD, "dividends_scan.json")
+# A scan a few days behind still counts: a missed night (source down) would
+# otherwise blank every yield; the cost is an ex-date inside the gap read late.
+GRACE_DAYS = 7
+
+
+def _store():
+    return os.path.exists(STORE_SCAN)
 
 
 def load_events():
-    p = f"{DATA}/dividends.csv"
-    if not os.path.exists(p):
-        return pd.DataFrame(columns=["symbol", "dps", "ex_date"])
-    df = pd.read_csv(p, dtype={"symbol": str})
-    df["symbol"] = df["symbol"].str.zfill(6)
+    if _store():
+        if not os.path.exists(STORE_EVENTS):
+            return pd.DataFrame(columns=["symbol", "dps", "ex_date"])
+        df = pd.read_parquet(STORE_EVENTS, columns=["code", "dps", "ex_date"])
+        df = df.rename(columns={"code": "symbol"})
+    else:
+        p = f"{DATA}/dividends.csv"
+        if not os.path.exists(p):
+            return pd.DataFrame(columns=["symbol", "dps", "ex_date"])
+        df = pd.read_csv(p, dtype={"symbol": str})
+    df["symbol"] = df["symbol"].astype(str).str.zfill(6)
     df["ex_date"] = pd.to_datetime(df["ex_date"], errors="coerce")
     df["dps"] = pd.to_numeric(df["dps"], errors="coerce")
     return df.dropna(subset=["ex_date", "dps"]).sort_values("ex_date")
+
+
+def load_coverage():
+    """Which stocks the event table has looked at, and over which dates.
+
+    None: dividends.csv, the package's own whole-market table, taken as
+    complete. Otherwise a frame indexed by symbol with from / through
+    (empty when there is no event source at all: nothing is known)."""
+    if _store():
+        with open(STORE_SCAN, encoding="utf-8") as f:
+            codes = json.load(f).get("codes", {})
+        cov = pd.DataFrame.from_dict(codes, orient="index", columns=["from", "through"])
+        return cov.apply(pd.to_datetime)
+    if os.path.exists(f"{DATA}/dividends.csv") and len(load_events()):
+        return None
+    return pd.DataFrame(columns=["from", "through"], dtype="datetime64[ns]")
+
+
+def known(cov, d, index, days=365):
+    """True where "no event in the trailing year" means the stock paid nothing:
+    its scan reaches back over the whole window and up to d (with grace)."""
+    index = pd.Index(index)
+    if cov is None:
+        return pd.Series(True, index=index)
+    d = pd.Timestamp(d)
+    c = cov.reindex(index)
+    ok = (c["from"] <= d - pd.Timedelta(days=days - 1)) & \
+         (c["through"] >= d - pd.Timedelta(days=GRACE_DAYS))
+    return ok.fillna(False).astype(bool)
 
 
 def ttm_dps(ev, d, days=365):

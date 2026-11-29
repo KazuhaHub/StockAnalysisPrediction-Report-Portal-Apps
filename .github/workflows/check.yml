@@ -461,6 +461,7 @@ jobs:
       - run: python3 tests/test_quant.py
         env:
           MM_REQUIRE_PANDAS: '1'
+      - run: python3 MarketData/test_dividends.py
       - run: python3 workspace/panorama/tests/test_features.py
       - run: python3 workspace/panorama/tests/test_chain.py
   status:

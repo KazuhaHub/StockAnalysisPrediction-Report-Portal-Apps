@@ -80,6 +80,23 @@ fi
     rc=$crc
   fi
 
+  # Cash dividend events (dividends.py): only the stocks whose factor moved,
+  # plus up to MD_DIV_NEW_CAP never-scanned ones, from Tencent's kline. Runs
+  # under the write lock this script already holds. Bars are this job's
+  # result: a failed fetch is logged and retried tomorrow (the stock's scan
+  # range does not move), it does not fail the run. After a failed check the
+  # factors are not trusted, so the step is skipped.
+  if [ "$crc" -eq 0 ]; then
+    "$PY" dividends.py update --lock-held ${END_ARGS[@]+"${END_ARGS[@]}"}
+    drc=$?
+    echo "== dividends 退出码 $drc"
+    if [ "$drc" -ne 0 ]; then
+      echo "!! 分红取数没有全部成功：失败的票明天重试，期间这些票的股息率按「未知」处理"
+    fi
+  else
+    echo "== dividends 跳过（库体检没过）"
+  fi
+
   if [ -s pending_add.txt ]; then
     echo "== 重试 pending_add.txt 里的票"
     # 这个文件被写脏过：行尾带着 "# RuntimeError(...)" 的注释。整行当代码用，
