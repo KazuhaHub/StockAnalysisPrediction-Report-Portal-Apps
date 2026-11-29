@@ -216,6 +216,18 @@
         "repository": "ghcr.io/kazuhahub/portal-apps/kazuha-hub-market-monitor",
         "digest": "sha256:a5dc0acb812bc5a02702846e4a8e6e0d1760542a82375071ad4c2556274b2e90"
       }
+    },
+    {
+      "app_id": "kazuha-hub-market-monitor",
+      "publisher_id": "kazuha-hub",
+      "version": "0.1.0-beta.19",
+      "descriptor_sha256": "9228e5991b2bd2bc10fcf43eb1f08ff18e4cf99bfc33b15014a40e50f39b6bd2",
+      "descriptor_url": "https://raw.githubusercontent.com/KazuhaHub/StockAnalysisPrediction-Report-Portal-Apps/829267dcff757a759c3020682ee374f1c8e0cc60/packages/kazuha-hub-market-monitor/0.1.0-beta.19/descriptor.json",
+      "signature_url": "https://raw.githubusercontent.com/KazuhaHub/StockAnalysisPrediction-Report-Portal-Apps/829267dcff757a759c3020682ee374f1c8e0cc60/packages/kazuha-hub-market-monitor/0.1.0-beta.19/descriptor.sig",
+      "package_oci": {
+        "repository": "ghcr.io/kazuhahub/portal-apps/kazuha-hub-market-monitor",
+        "digest": "sha256:d5bc56a5ffa874c82f34e2854c4b704f537a4c0d9318517feb1817dc5db4a76b"
+      }
     }
   ]
 }
