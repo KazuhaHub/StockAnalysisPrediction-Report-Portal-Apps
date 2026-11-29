@@ -283,5 +283,150 @@ class Backfill(unittest.TestCase):
         self.assertEqual(self.calls, self.cal[5:7])
 
 
+class Universe(unittest.TestCase):
+    """The hand-curated fund table: every fund tracking 科创板200 is broad, in its own category."""
+
+    def rows(self):
+        import csv
+        with open(PANEL / "feed" / "universe.csv", encoding="utf-8-sig") as fh:
+            return list(csv.DictReader(fh))
+
+    def test_every_star_market_200_fund_is_its_own_broad_category(self):
+        import re
+        tracks = [r for r in self.rows() if re.search(r"科创板?200", r["full2"] + r["基金简称"])]
+        self.assertGreaterEqual(len(tracks), 12)
+        self.assertEqual({r["基金代码"]: r["cat"] for r in tracks},
+                         {r["基金代码"]: "科创200" for r in tracks})
+
+
+@unittest.skipIf(pd is None, "pandas not installed")
+class NewCategory(unittest.TestCase):
+    def test_star_market_200_is_listed_and_coloured(self):
+        import flow
+        import metrics
+        self.assertIn("科创200", flow.CATS)
+        self.assertLess(flow.CATS.index("科创200"), flow.CATS.index("其他宽基"))
+        self.assertIn("科创200", metrics.CAT_COLORS)
+        self.assertEqual(len(set(metrics.CAT_COLORS.values())), len(metrics.CAT_COLORS))
+
+
+@unittest.skipIf(pd is None, "pandas not installed")
+class SeedNewCodes(unittest.TestCase):
+    """A Shanghai fund added to the universe gets the share history the store
+    already has for the others, once; a killed run resumes where it stopped."""
+
+    def setUp(self):
+        import shares
+        self.shares = shares
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, value in (("STORE", os.path.join(tmp.name, "shares.parquet")), ("THROTTLE", 0)):
+            p = patch.object(shares, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.cal = [d.date() for d in days(6, "2026-11-09")]
+        self.store = shares._append(shares._load(), pd.DataFrame(
+            {"date": pd.to_datetime(self.cal), "code": "510300", "shares": 1.0, "ex": "SH"}))
+        self.uni = pd.DataFrame({"基金代码": ["510300", "589200", "159915"], "ex": ["SH", "SH", "SZ"],
+                                 "cat": ["沪深300", "科创200", "创业板指"], "name": ["a", "b", "c"]})
+        p = patch.object(shares, "universe", lambda: self.uni)
+        p.start()
+        self.addCleanup(p.stop)
+        self.calls = []
+        self.listed = self.cal[0]
+
+    def fetch(self, day):
+        self.calls.append(day)
+        rows = [("510300", 1.0)] + ([("589200", 3.0)] if day >= self.listed else [])
+        return pd.DataFrame({"date": [day] * len(rows), "code": [c for c, _ in rows],
+                             "shares": [x for _, x in rows], "ex": "SH"})
+
+    def held(self, code):
+        df = self.shares._load()
+        return sorted(df.loc[df["code"] == code, "date"].dt.date)
+
+    def test_the_first_run_marks_what_is_held_and_fetches_nothing(self):
+        self.uni = self.uni[self.uni["基金代码"] != "589200"]
+        self.shares.seed_new_codes(self.store, fetch=self.fetch)
+        self.assertEqual(self.calls, [])
+
+    def test_a_new_fund_gets_every_held_day_once(self):
+        self.uni, full = self.uni[self.uni["基金代码"] != "589200"], self.uni
+        self.shares.seed_new_codes(self.store, fetch=self.fetch)
+        self.uni = full
+        store = self.shares.seed_new_codes(self.store, fetch=self.fetch)
+        self.assertEqual(self.calls, self.cal)
+        self.assertEqual(self.held("589200"), self.cal)
+        self.calls.clear()
+        self.shares.seed_new_codes(store, fetch=self.fetch)
+        self.assertEqual(self.calls, [])
+
+    def test_a_fund_listed_later_is_not_fetched_again_and_again(self):
+        self.listed = self.cal[3]
+        self.shares.seed_new_codes(self.store, fetch=self.fetch)   # no marker yet: 589200 is new
+        self.assertEqual(self.held("589200"), self.cal[3:])
+        self.calls.clear()
+        self.shares.seed_new_codes(self.shares._load(), fetch=self.fetch)
+        self.assertEqual(self.calls, [])
+
+    def test_a_killed_run_resumes_after_the_last_saved_day(self):
+        boom = self.cal[4]
+
+        def dies(day):
+            if day == boom:
+                raise KeyboardInterrupt
+            return self.fetch(day)
+        with patch.object(self.shares, "SEED_CHUNK", 2):
+            with self.assertRaises(KeyboardInterrupt):
+                self.shares.seed_new_codes(self.store, fetch=dies)
+            self.calls.clear()
+            self.shares.seed_new_codes(self.shares._load(), fetch=self.fetch)
+        self.assertEqual(self.calls, self.cal[4:])
+        self.assertEqual(self.held("589200"), self.cal)
+
+    def test_a_day_the_source_fails_stays_pending_until_it_comes(self):
+        bad = self.cal[2]
+        self.shares.seed_new_codes(self.store, fetch=lambda d: None if d == bad else self.fetch(d))
+        self.assertNotIn(bad, self.held("589200"))
+        self.calls.clear()
+        self.shares.seed_new_codes(self.shares._load(), fetch=self.fetch)
+        self.assertEqual(self.calls, [bad])
+        self.assertEqual(self.held("589200"), self.cal)
+        self.calls.clear()
+        self.shares.seed_new_codes(self.shares._load(), fetch=self.fetch)
+        self.assertEqual(self.calls, [])
+
+    def test_the_daily_run_seeds_a_fund_it_also_fetched_today(self):
+        # The first run after the universe gains a fund: today's shares for it
+        # are appended before seeding, yet it still gets the held days.
+        with patch.object(self.shares, "fetch_sse", self.fetch), \
+                patch.object(self.shares, "fetch_szse", lambda *a: None), \
+                patch.object(self.shares, "fill_gaps", lambda old, upto: (old, [])):
+            self.shares.daily()
+        self.assertTrue(set(self.cal) <= set(self.held("589200")))
+
+
+@unittest.skipIf(pd is None, "pandas not installed")
+class NavForNewCodes(unittest.TestCase):
+    def test_a_fund_without_navs_gets_its_history_others_the_latest_pages(self):
+        import nav
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = os.path.join(tmp.name, "nav.parquet")
+        pd.DataFrame({"date": pd.to_datetime([dt.date.today()]), "code": ["510300"],
+                      "nav": [1.0]}).to_parquet(store, index=False)
+        calls = {}
+
+        def fetch(code, max_pages=400, stop_before=None):
+            calls[code] = (max_pages, stop_before)
+            return pd.DataFrame({"date": [str(dt.date.today())], "code": [code], "nav": [1.0]})
+        with patch.object(nav, "STORE", store), patch.object(nav, "THROTTLE", 0), \
+                patch.object(nav, "fetch", fetch), \
+                patch.object(nav, "universe", lambda: ["510300", "589200"]):
+            nav.daily()
+        self.assertEqual(calls["510300"], (1, None))
+        self.assertEqual(calls["589200"], (400, nav.HISTORY_START))
+
+
 if __name__ == "__main__":
     unittest.main()
