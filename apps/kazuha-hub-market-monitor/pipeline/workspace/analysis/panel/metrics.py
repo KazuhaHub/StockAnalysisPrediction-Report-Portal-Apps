@@ -140,6 +140,65 @@ def event_stats(px, mask, h, gap=CLUSTER_GAP):
             "t_excess": round(float(tex), 2) if np.isfinite(tex) else None}
 
 
+CAT_WINDOWS = (1, 2, 3, 5, 7, 20, "ytd")
+STALE_DAYS = 5      # 比同交易所最新份额晚这么多交易日以上的基金视为已不在（清盘、剔除）
+
+
+def category_windows(flow, dates, cats, windows=CAT_WINDOWS, stale=STALE_DAYS):
+    """分类在若干窗口内的净流入合计（窗口 = 从最新交易日往回数的交易日；ytd = 最新一年）。
+
+    只计入整段 span 都落在窗口里的值：合并值（span>1）若跨过窗口起点，其中有多少
+    属于窗口内无从得知，宁可不计。深市只有逐日快照，缺的日子补不回来，所以短窗口
+    常常不完整：每个分类同时给出 funds（应有份额的基金数）和 missing（窗口没被完整
+    观测到的基金数：最新交易日没有份额、有值跨过窗口起点，或份额从窗口起点之后才
+    开始有）。比同交易所最新份额落后 stale 个交易日以上的基金不再算「应有」，但它
+    窗口内的值照计。分类在窗口内一个值都没有、又有基金缺数时，合计为 null 而不是 0。
+    """
+    f = flow[flow["cat"].isin(cats)].copy()
+    f["date"] = pd.to_datetime(f["date"])
+    if "span" not in f.columns:                  # 旧版 flow.parquet：全当单日
+        f["span"] = 1
+    if "ex" not in f.columns:
+        f["ex"] = ""
+    end = dates[-1]
+    f = f[f["date"] <= end]
+    # 位置按「指数日历 ∪ 有净流入的日子」：span 是在后者的日历上数的
+    cal = pd.DatetimeIndex(sorted(set(dates) | set(f["date"])))
+    pos = pd.Series(np.arange(len(cal)), index=cal)
+    e = len(cal) - 1
+    f["p"] = pos.reindex(f["date"]).to_numpy()
+    f["from"] = f["p"] - f["span"].astype(int) + 1
+    g = f.groupby("code")
+    last, first = g["p"].max(), g["from"].min()
+    ex_last = f.groupby("ex")["p"].max()
+    exp = f.drop_duplicates("code").set_index("code")
+    expected = exp[last.reindex(exp.index) >= exp["ex"].map(ex_last) - stale]
+    out = []
+    for w in windows:
+        if w == "ytd":
+            start = dates[int(np.argmax(dates.year == end.year))]
+        else:
+            start = dates[max(0, len(dates) - int(w))]
+        s = int(pos[start])
+        win = f[f["p"] >= s]
+        inside = win[win["from"] >= s]
+        straddle = set(win.loc[win["from"] < s, "code"])
+        at_end = set(win.loc[win["p"] == e, "code"])
+        values, missing, funds = {}, {}, {}
+        for c in cats:
+            codes = set(expected.index[expected["cat"] == c])
+            # 份额从窗口起点（或数据起点）之前就有，才算覆盖了整个窗口
+            ok = {x for x in codes & at_end - straddle if first[x] <= max(s, 1)}
+            got = inside[inside["cat"] == c]
+            funds[c] = len(codes)
+            missing[c] = len(codes - ok)
+            seen = len(got) > 0 or (codes and not missing[c])
+            values[c] = num(got["flow"].sum(), 1) if seen else None
+        out.append({"key": str(w), "days": int(len(dates) - dates.get_loc(start)),
+                    "start": str(start.date()), "end": str(end.date()),
+                    "values": values, "missing": missing, "funds": funds})
+    return out
+
 def main():
     flow, bycat, nf_all, span, amt, px, md, dates = load()
     ret = px["close"].pct_change() * 100
@@ -382,6 +441,8 @@ def main():
         "cum": [num(x, 0) for x in bycat[keep].sum(axis=1).cumsum()],
         "cats_empty": [c for c in CAT_COLORS if c not in keep],
     }
+    # 分类窗口合计（页面可选 1~20 日与年初至今）：按基金明细算，跨窗口的合并值不计
+    M["broad"]["windows"] = category_windows(flow, nf.index, keep)
 
     # ---------- 7. 两融（全市场） ----------
     if not md.empty:
