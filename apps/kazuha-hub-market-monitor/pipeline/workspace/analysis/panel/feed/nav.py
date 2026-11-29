@@ -2,14 +2,16 @@
 # -*- coding: utf-8 -*-
 """净值库：ETF 单位净值，落 parquet 长表（date, code, nav）。
 
-数据来源：天天基金历史净值 api.fund.eastmoney.com/f10/lsjz
-  · 每只一个请求，pageSize 给大值可一次取全历史；实测 510300 2026-11-12 单位净值 4.1203，
-    与「份额变化 × 净值 = 净流入」反推的隐含值一致，可作为口径验证锚点。
-  · 场外净值 T 日晚间更新；ETF 单位净值通常 T+1 可取，日更时按 code 增量拉最近一段即可。
+数据来源：新浪财经基金净值 stock.finance.sina.com.cn CaihuiFundInfoService.getNav
+  · 按起止日期查询，一页可取 1000 条，一只基金一次请求即可取全历史；
+    实测 2024-01 起 510300、159915、588140 与天天基金 f10/lsjz 单位净值逐日一致。
+  · 天天基金一页只给 20 条且限流本机出口，不再使用。
+  · ETF 单位净值通常 T+1 可取；日更时已有净值的基金从最后一条往前几天起取，
+    新纳入的基金从 HISTORY_START 起取全历史，限时完成，余下的下次继续。
 
 用法：
     python3 nav.py --backfill 2024-01-01   # 回溯全部宽基 ETF 历史净值
-    python3 nav.py --daily                 # 日更：只拉最近 20 条
+    python3 nav.py --daily                 # 日更
     python3 nav.py --status
 """
 import os
@@ -23,13 +25,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STORE = os.path.join(HERE, "..", "data", "nav.parquet")
 UNIV = os.path.join(HERE, "universe.csv")
 
-URL = "https://api.fund.eastmoney.com/f10/lsjz"
-HEAD = {"Referer": "https://fundf10.eastmoney.com/",
-        "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+URL = ("https://stock.finance.sina.com.cn/fundInfo/api/openapi.php/"
+       "CaihuiFundInfoService.getNav")
+HEAD = {"User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")}
 THROTTLE = 0.25
+PAGE = 1000          # rows per request
+SAVE_EVERY = 20      # funds fetched between saves
 # How far back a fund without any NAV is fetched (a fund new to the universe).
 HISTORY_START = "2024-01-01"
+# A held fund is fetched from this many days before its last NAV, so a NAV
+# published late or a run missed for a while is filled in.
+OVERLAP_DAYS = 10
+# Seconds the daily run may spend on NAVs, held funds first, then new funds'
+# history; what is left is fetched on the next run (held funds keep their
+# last NAV meanwhile). The etf job as a whole has 90 minutes.
+BUDGET_S = 15 * 60
+_now = time.monotonic
 
 
 def universe():
@@ -57,35 +69,29 @@ def _save(df):
     return df
 
 
-def fetch(code, max_pages=400, stop_before=None):
-    """单只 ETF 历史单位净值。
+def _get(params):
+    r = requests.get(URL, params=params, headers=HEAD, timeout=10)
+    r.raise_for_status()
+    return r.json()
 
-    东财 f10/lsjz 的 pageSize 被服务端强制为 20（传更大值返回空），必须翻页；
-    按时间倒序返回，所以取到 stop_before 之前的日期即可停。
-    """
+
+def fetch(code, start=HISTORY_START):
+    """One fund's unit NAVs from `start` on, newest first."""
     rows, page = [], 1
-    while page <= max_pages:
-        r = requests.get(URL, params={"fundCode": code, "pageIndex": page,
-                                      "pageSize": 20},
-                         headers=HEAD, timeout=20)
-        try:
-            lst = (r.json().get("Data") or {}).get("LSJZList") or []
-        except Exception:
-            break
-        if not lst:
-            break
+    while True:
+        d = _get({"symbol": code, "datefrom": start,
+                  "dateto": str(pd.Timestamp.today().date()), "page": page, "num": PAGE})
+        lst = ((d.get("result") or {}).get("data") or {}).get("data") or []
         rows.extend(lst)
-        oldest = lst[-1].get("FSRQ") or ""
-        if stop_before and oldest and oldest < stop_before:
-            break
-        if len(lst) < 20:
+        if len(lst) < PAGE:
             break
         page += 1
-        time.sleep(0.08)
+        time.sleep(THROTTLE)
     out = []
     for x in rows:
         try:
-            out.append({"date": x["FSRQ"], "code": code, "nav": float(x["DWJZ"])})
+            day = pd.Timestamp(str(x["fbrq"])[:10])
+            out.append({"date": str(day.date()), "code": code, "nav": float(x["jjjz"])})
         except Exception:
             continue
     return pd.DataFrame(out)
@@ -100,7 +106,7 @@ def backfill(start=HISTORY_START):
     buf, t0 = [], time.time()
     for i, c in enumerate(todo, 1):
         try:
-            df = fetch(c, stop_before=start)
+            df = fetch(c, start)
             if not df.empty:
                 buf.append(df)
         except Exception as e:
@@ -120,28 +126,49 @@ def backfill(start=HISTORY_START):
 
 
 def daily():
-    """日更：只补最近一段。"""
+    """日更：限时内先给已有净值的基金补最近一段，再给新纳入的基金取全历史。
+
+    每 SAVE_EVERY 只落一次盘，被杀或超时都不丢已取的；没取到的基金沿用库内净值
+    （新基金库里仍无净值），下次日更接着取。"""
     old = _load()
     codes = universe()
     last = old.groupby("code")["date"].max() if not old.empty else pd.Series(dtype="datetime64[ns]")
-    buf = []
-    for i, c in enumerate(codes, 1):
+    held = [c for c in codes if c in last.index]
+    new = [c for c in codes if c not in last.index]
+    total, deadline = len(codes), _now() + BUDGET_S
+    buf, done, left, empty = [], 0, 0, []
+    if new:
+        print("[nav] 新纳入 %d 只，取 %s 起的全历史" % (len(new), HISTORY_START))
+    for c in held + new:
+        if _now() >= deadline:
+            left = total - done
+            break
+        if c in last.index:
+            start = str((last[c] - pd.Timedelta(days=OVERLAP_DAYS)).date())
+        else:
+            start = HISTORY_START
         try:
-            # 一页 20 条（约 4 周）；应用停过几周时多翻几页，把缺口补上
-            seen = last.get(c)
-            if seen is None or pd.isna(seen):
-                df = fetch(c, stop_before=HISTORY_START)
-            else:
-                gap_days = (pd.Timestamp.today() - seen).days
-                df = fetch(c, max_pages=min(6, 1 + gap_days // 28))
+            df = fetch(c, start)
             if not df.empty:
                 buf.append(df)
+            elif c in new:
+                empty.append(c)
         except Exception as e:
             print("  %s 失败 %s" % (c, repr(e)[:60]), file=sys.stderr)
+        done += 1
+        if len(buf) >= SAVE_EVERY:
+            old, buf = _save(pd.concat([old] + buf, ignore_index=True)), []
+        if done % SAVE_EVERY == 0 or c in new:
+            print("##progress %d/%d" % (done, total), flush=True)
         time.sleep(THROTTLE)
     if buf:
         old = _save(pd.concat([old] + buf, ignore_index=True))
-    print("[nav] 日更完成，最新 %s" % old["date"].max().date())
+    if empty:
+        print("[nav] 新基金源站无净值（未覆盖或尚未上市），下次再试：%s" % "、".join(empty),
+              file=sys.stderr)
+    if left:
+        print("[nav] 时限到，余下 %d 只下次再取" % left, file=sys.stderr)
+    print("[nav] 日更完成，最新 %s" % (old["date"].max().date() if not old.empty else "—"))
     return 0
 
 

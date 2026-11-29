@@ -230,6 +230,10 @@ def fill_gaps(old, upto, calendar=None, lookback=GAP_LOOKBACK_DAYS, fetch=None):
 
 
 SEED_CHUNK = 40   # days fetched between saves while seeding new funds
+# Seconds one run may spend seeding (about 5 s a day from the SSE); the rest
+# is fetched on the next run. The etf job as a whole has 90 minutes.
+SEED_BUDGET_S = 25 * 60
+_now = time.monotonic
 
 
 def _seed_path():
@@ -286,7 +290,11 @@ def seed_new_codes(old, fetch=None, held=None):
     state["failed"] = sorted(failed)
     print("[shares] 新纳入沪市基金 %d 只（%s），回补 %d 个交易日"
           % (len(pending), "、".join(sorted(pending)), len(todo)))
+    deadline = _now() + SEED_BUDGET_S
     for i in range(0, len(todo), SEED_CHUNK):
+        if i and _now() >= deadline:
+            print("[shares] 新基金回补：时限到，余下 %d 个交易日下次继续" % (len(todo) - i))
+            return old
         got = []
         for d in todo[i:i + SEED_CHUNK]:
             df = fetch(d)
@@ -303,6 +311,9 @@ def seed_new_codes(old, fetch=None, held=None):
         state["done"] = max(state["done"] or "", str(todo[i:i + SEED_CHUNK][-1]))
         state["failed"] = sorted(failed)
         _save_seed(state)
+        held_days = len(set(sh["date"].dt.date))
+        left = max(0, len(todo) - i - SEED_CHUNK)
+        print("##progress %d/%d" % (held_days - left, held_days), flush=True)
     if failed:
         print("[shares] 新基金回补：%d 个交易日源站没给，下次再试" % len(failed), file=sys.stderr)
         return old
