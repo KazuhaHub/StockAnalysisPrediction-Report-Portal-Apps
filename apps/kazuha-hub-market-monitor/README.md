@@ -268,6 +268,41 @@ then skip their own HTML pages (the app has its own frontend, and the pages
 need vendored echarts/mermaid that are not in this repository). Without the
 variable the scripts behave exactly as before.
 
+### Panorama
+
+`workspace/panorama` vendors the colleagues' Panorama package (currently
+`panorama-20261128`): `build_master` → `compute` → `sensitivity` → `health`
+→ `backtest` → `exec_sim` → `timing` → `snapshot` → `diff` → `export_site`.
+Their package's Docker, nginx, cron, systemd and report builder are not used.
+Our changes to it: bars are read as wide panels straight from the store
+(`features.store_panels`; the long table does not fit 2 GiB), every return
+(momentum, volatility, beta, moving averages, breadth, the health check's and
+the backtest's forward returns) is measured on back-adjusted closes while
+price levels (PE, PB, size, turnover) use traded prices, the HTML build is
+skipped, dividends come from the bar store (below) instead of eastmoney, a
+stock the store has not scanned over the trailing year has an unknown yield
+rather than zero, and the optional steps' outputs are
+removed before each run so an earlier run's are never republished. Checked
+when the package was ported (not in CI): on a synthetic store without
+ex-dates, where traded and adjusted returns coincide, the output equals the
+package's value for value. `tests/test_chain.py` pins the metric definitions
+on a synthetic store (`tests/synth.py`).
+
+Data the chain reads from `work/workspace/panorama/data/` that no job writes:
+`panel.json`, `fundamentals_latest.json`, `industry.json`, `mktcap_tx.csv`
+(seeded once). Cash-dividend events come from the marketdata job:
+`MarketData/dividends.py` keeps `dividends.parquet` and a per-stock scan
+range next to the bars, filled from Tencent's unadjusted kline (its ex-date
+rows carry the cash per 10 shares) for the stocks whose adjustment factor
+moved, plus up to 1,000 never-scanned stocks a night until the market is
+covered (`dividends.py backfill` does it in one go). Panorama reads the store
+when it has a scan file and falls back to the package's `dividends.csv`
+otherwise; a stock outside its scan range, or scanned more than 7 days
+before the as-of date, has an unknown yield. `params.json` is optional (the defaults are
+the old constants). `timing` reads `data/timing_src/` and fetches it with
+akshare from legulegu, a host the app has not reviewed; without either it
+writes no position gauge and the run goes on.
+
 `requirements.lock` pins every package. akshare is pinned to 1.18.94, the
 version that runs on the production host: from 1.20.45 on, akshare renamed
 functions this code calls (`tool_trade_date_hist_sina` among them), and the

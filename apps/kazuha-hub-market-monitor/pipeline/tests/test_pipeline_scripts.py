@@ -20,7 +20,7 @@ def port_open(port):
 
 
 class MarketDataUpdate(unittest.TestCase):
-    def run_update(self, update_exit, check_exit):
+    def run_update(self, update_exit, check_exit, dividends_exit=0, calls=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         md = os.path.join(tmp.name, "MarketData")
@@ -32,9 +32,18 @@ class MarketDataUpdate(unittest.TestCase):
         with open(os.path.join(md, "market_data.py"), "w") as f:
             f.write("import sys\n"
                     f"sys.exit({{'update': {update_exit}, 'check': {check_exit}}}.get(sys.argv[1], 0))\n")
+        rec = os.path.join(tmp.name, "dividends.calls")
+        with open(os.path.join(md, "dividends.py"), "w") as f:
+            f.write("import os, sys\n"
+                    f"open({rec!r}, 'a').write(' '.join(sys.argv[1:]) + ' lock=%s\\n'"
+                    " % os.path.isdir('.mdwrite.lock'))\n"
+                    f"sys.exit({dividends_exit})\n")
         env = dict(os.environ, MD_HOME=md, PY=sys.executable)
-        return subprocess.run(["bash", "update.sh"], cwd=md, env=env,
+        code = subprocess.run(["bash", "update.sh"], cwd=md, env=env,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        if calls is not None:
+            calls.extend(open(rec).read().splitlines() if os.path.exists(rec) else [])
+        return code
 
     def test_a_failed_update_is_reported(self):
         self.assertEqual(self.run_update(1, 0), 1)
@@ -44,6 +53,21 @@ class MarketDataUpdate(unittest.TestCase):
 
     def test_success_is_zero(self):
         self.assertEqual(self.run_update(0, 0), 0)
+
+    def test_dividends_run_under_the_write_lock_up_to_the_last_trading_day(self):
+        calls = []
+        self.assertEqual(self.run_update(0, 0, calls=calls), 0)
+        self.assertEqual(calls, ["update --lock-held --end 2026-11-18 lock=True"])
+
+    def test_a_failed_dividend_fetch_does_not_fail_the_bars(self):
+        calls = []
+        self.assertEqual(self.run_update(0, 0, dividends_exit=1, calls=calls), 0)
+        self.assertEqual(len(calls), 1)
+
+    def test_no_dividends_after_a_failed_check(self):
+        calls = []
+        self.assertEqual(self.run_update(0, 4, calls=calls), 4)
+        self.assertEqual(calls, [])
 
 
 def importable(name):

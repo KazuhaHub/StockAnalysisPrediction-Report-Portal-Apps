@@ -15,6 +15,7 @@ V = pd.read_parquet(f"{DATA}/valuation.parquet")
 for _k in V.columns:
     m["v_" + _k] = V[_k].values
 m["implied_g"] = V["IMP_G"].values
+m["imp_g_capped"] = V["IMP_G_CAP"].fillna(0).astype(int).values
 meta = json.load(open(f"{DATA}/site_payload.json"))["meta"]
 factors = json.load(open(f"{DATA}/site_payload.json"))["factors"]
 strategies = json.load(open(f"{DATA}/site_payload.json"))["strategies"]
@@ -46,12 +47,13 @@ COLS = [
     ("vol_ann", "f", 3), ("beta252", "f", 2), ("ma_align", "f", 0), ("dist_high", "f", 3),
     ("turnover_20", "f", 4), ("pe_pct", "f", 3), ("pb_pct", "f", 3),
     ("pe_med", "f", 1), ("pb_med", "f", 2), ("ind_pe", "f", 1), ("ind_pb", "f", 2),
-    ("ke", "f", 4), ("g1", "f", 4), ("n_methods", "f", 0), ("composite", "f", 2),
-    ("upside", "f", 3), ("disp", "f", 3), ("label", "s", 0), ("quad", "s", 0),
+    ("ke", "f", 4), ("g1", "f", 4), ("n_methods", "f", 0),
+    ("n_methods_calc", "f", 0), ("n_methods_dropped", "f", 0), ("composite", "f", 2),
+    ("upside", "f", 3), ("up_pct_ind", "f", 1), ("disp", "f", 3), ("disp_raw", "f", 3), ("label", "s", 0), ("quad", "s", 0),
     ("profile", "s", 0), ("resonance", "f", 1),
     ("s_value", "f", 1), ("s_growth", "f", 1), ("s_cyclical", "f", 1),
     ("s_dividend", "f", 1), ("s_momentum", "f", 1), ("s_quality", "f", 1),
-    ("implied_g", "f", 1),
+    ("implied_g", "f", 1), ("imp_g_capped", "f", 0),
 ] + [("v_" + k, "f", 1) for k in MID]
 
 rows = []
@@ -80,22 +82,41 @@ for f in factors:
     if f["dir"] < 0:
         _v = -_v
     MKP[f["id"]] = (_v.rank(pct=True, method="average") * 100).where(_v.notna())
+_dirs = {f["id"]: f["dir"] for f in factors}
+_cohort = m["div_cohort"].fillna(False)
 _volp = m["vol_ann"].rank(pct=True) * 100
 for _k, _s in strategies.items():
     _num = pd.Series(0.0, index=m.index)
     _den = pd.Series(0.0, index=m.index)
     _tot = float(sum(_s["w"].values()))
     for _fid, _w in _s["w"].items():
-        _col = MKP.get(_fid)
+        if _k == "dividend":
+            # 行业红利分必须与个股红利分同一口径：只在派现 cohort 内排名，
+            # 派息率走倒 U（50% 最健康），而不是全市场单调排名。
+            # 旧写法对 4,124 只不分红的票也给红利分，且 PAYOUT 越高越好，
+            # 与个股榜的相关系数只有 0.615、行业名次最多差 20 位。
+            if _fid == "PAYOUT":
+                _v = -(m["payout"] - 50).abs()
+                _v = _v.where(m["payout"].between(0, 200))
+            else:
+                _v = pd.to_numeric(m.get(f"raw_{_fid}"), errors="coerce")
+                if _dirs.get(_fid, 1) < 0:
+                    _v = -_v
+            _col = _v.where(_cohort).rank(pct=True) * 100
+        else:
+            _col = MKP.get(_fid)
         if _col is None:
             continue
         _num = _num.add(_col.fillna(0) * _w, fill_value=0)
         _den = _den.add(_col.notna().astype(float) * _w, fill_value=0)
     _cov = _den / _tot
     _raw = _num / _den.replace(0, np.nan)
-    _anchor = max(_s["w"], key=lambda x: _s["w"][x])
-    if _anchor in MKP:
-        _raw = _raw.where(MKP[_anchor].notna())
+    if _k == "dividend":
+        _raw = _raw.where(_cohort)
+    else:
+        _anchor = max(_s["w"], key=lambda x: _s["w"][x])
+        if _anchor in MKP:
+            _raw = _raw.where(MKP[_anchor].notna())
     _pen = 8 * (1 - _cov) + 0.06 * (_volp.fillna(50) - 75).clip(lower=0)
     m["mk_" + _k] = (_raw - _pen).round(1)
 
@@ -147,14 +168,28 @@ payload = {
     "strategies": strategies,
     "methods": methods,
     "health": health,
+    # 回测层：策略/共振/模板/upside 的历史检验结果（backtest.py 产出）
+    "backtest": (json.load(open(f"{DATA}/backtest.json"))
+                 if os.path.exists(f"{DATA}/backtest.json") else {}),
+    # 可执行性层：ST/新股/流动性/涨停过滤 + 成本阶梯 + 当前可执行名单（exec_sim.py 产出）
+    "execSim": (json.load(open(f"{DATA}/exec.json"))
+                if os.path.exists(f"{DATA}/exec.json") else {}),
+    # 规模分层名单：每个市值档各取前 N，规模暴露由取几档控制
+    "sizeNeutral": json.load(open(f"{DATA}/site_payload.json")).get("size_neutral", {}),
+    "sensitivity": (json.load(open(f"{DATA}/sensitivity.json"))
+                    if os.path.exists(f"{DATA}/sensitivity.json") else {}),
     "market": {k: v for k, v in market.items() if k in
                ("asof", "n_stocks", "n_priced", "median_pe", "median_pb",
+                "median_pe_all", "median_pb_all", "n_neg_pe", "n_neg_pb",
                 "above_ma120_pct", "above_ma250_pct", "breadth_60", "breadth_250", "ew_index")},
     "industries": ind_rows,
     "cols": [c for c, _, _ in COLS],
     "types": [t for _, t, _ in COLS],
     "rows": rows,
     "pct": json.load(open(f"{DATA}/site_payload.json"))["pct"],
+    # 仓位刻度：由 timing.py 产出，缺失时置 None，页面自动隐藏该卡片（不让可选模块拖垮导出）
+    "timing": (json.load(open(f"{DATA}/timing.json"))
+               if os.path.exists(f"{DATA}/timing.json") else None),
     "diff": (json.load(open(f"{DATA}/diff.json")) if os.path.exists(f"{DATA}/diff.json")
              else {"first": True}),
 }

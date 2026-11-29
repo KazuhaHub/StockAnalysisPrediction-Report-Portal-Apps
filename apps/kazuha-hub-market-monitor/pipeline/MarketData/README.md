@@ -309,6 +309,31 @@ python3 apply_meta_patch.py              # 补 board/list_date/status（ingest �
    `python -c "... '001268  # RuntimeError...' in md.codes()"` 就是 `SyntaxError`，
    于是每一轮都显示「仍失败」，其实这 6 只**早就在库里**。清洗后 7 行只剩 1 只真失败。
 
+### 4.4 分红事件：`dividends.py`
+
+现金分红放在行情库旁边：`dividends.parquet`（代码、除息日、登记日、每股派现、年度、原文）
+和 `dividends_scan.json`（每只票「扫过的区间」`[from, through]`）。Panorama 的 PIT 股息率、
+红利策略和 DDM 读它；**区间没覆盖到的票股息率是「未知」，不是 0**。
+
+- **来源**：腾讯不复权日线（`web.ifzq.gtimg.cn` fqkline，`bfq`）在除息日那一行带一个分红元素，
+  `fh_sh` 是每 10 股派现，`cqr` 是除息日。数据服务没有分红接口，东财本 app 不用。
+  送转只出现在原文里（如 `10派25.2元转8股`），不是现金事件；没有现金的元素跳过。
+- **日更**（`update.sh` 体检通过之后，持着写锁调 `dividends.py update --lock-held`）：
+  现金分红一定会让后复权因子跳一下，所以**只取因子在上次扫描之后变过的票**，窗口从因子变动日
+  往前 40 天（源端因子常常晚几天才落，见 `fix_adjbreaks.py`）；另外每晚顺带补最多
+  `MD_DIV_NEW_CAP`（默认 1000）只从没扫过的票，新股和首次铺底都走这条，约 6 晚铺满。
+  不取数的票，区间只推到**它自己的最后一根 bar**：停牌或当晚漏拉的票，下次 bar 到了照样会被检查。
+- **失败**：单只取不到就记一行、区间不动，明天重试；不影响日更的退出码（bars 才是这个任务的产物）。
+  源端连续 5 次拒绝（HTTP 错误、超时）就当晚停手；某只票本身取不到不算，不会挡住排在后面的票。停手是因为日更这时持着写锁，源端拒绝或卡住时不能把锁占上几个小时（Panorama 只等 25 分钟）。
+- **停牌**：参照因子取「扫描截止日或之前的最后一根」，不限多早；停牌很久后复牌当天的因子跳变照样算作变动。
+- **回补**：`dividends.py backfill [--since 2023-01-01] [--limit N]`。逐只串行、每次间隔约 0.8 秒，
+  每 200 只落一次盘（拿写锁，最多等 3 小时让日更跑完；重读两份文件再合并，不会和日更互相覆盖）；扫描区间只在相接时合并，中间隔着空档就只记后一段；连续 5 只失败就停，
+  再跑接着来，已经覆盖的不重取。`dividends.py status` 看覆盖情况。
+- **为什么不每晚拉全市场**：腾讯 fqkline 被连续批量请求后会被 WAF 拦（HTTP 501），见
+  `workspace/analysis/panel/feed/index.py`。
+- **已知偏差**：`fh_sh` 按除权前股本计。送转之后用旧的每股派现除以新价格，股息率会偏高；
+  新包的东财口径同样如此，Panorama 照它的规则用，没做股本调整。
+
 ---
 
 ## 5. 已知限制（重要，别当成全市场数据库）
@@ -468,6 +493,8 @@ tar -czf ~/MarketData-$(date +%Y%m%d).tar.gz -C ~ MarketData
 | `updates.jsonl` | 结构化审计：每次写入的标的数/新增行/失败清单/快照名 | 追责与对账 |
 | `pool_*.json`、`expand_progress.json` | 扩池用的外部来源缓存与进度 | `expand_pool.py` / `expand_run.py` |
 | `pending_*.txt` | 取数失败的票，下次优先重试 | `update.sh` |
+| `dividends.py` | 分红事件的取数（腾讯 kline）与回补 | `update.sh`、手工回补 |
+| `dividends.parquet`、`dividends_scan.json` | 现金分红事件与每只票的扫描区间 | Panorama `div_lib.py` |
 
 判断标准很简单：**「下次还会用到」→ 留在这里并写进本表；「只服务那一次」→ 进 `docs/` 当记录；
 「可再算出来」→ 不存。**

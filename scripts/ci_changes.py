@@ -31,7 +31,8 @@ SCRIPT_CONSUMERS = frozenset({"platform", "templates", "sd", "mm_frontend", "sta
 # modules; .dockerignore drops the pipeline's tests, systemd units, config and install scripts). The whole
 # directories are listed rather than the files the image checks exercise today, so a new dependency of
 # `validate-history` cannot slip past the filter; the price is about 100 s on a service or pipeline PR.
-IMAGE_PIPELINE_EXCLUDED = ("pipeline/tests/", "pipeline/systemd/", "pipeline/config/", "pipeline/install.sh", "pipeline/uninstall.sh")
+IMAGE_PIPELINE_EXCLUDED = ("pipeline/tests/", "pipeline/workspace/panorama/tests/", "pipeline/systemd/",
+                           "pipeline/config/", "pipeline/install.sh", "pipeline/uninstall.sh")
 
 
 def areas_of(path):

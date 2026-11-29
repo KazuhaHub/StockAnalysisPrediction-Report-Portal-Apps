@@ -7,6 +7,7 @@
 
 # market-monitor: only the pipeline's runtime code goes into the image.
 apps/kazuha-hub-market-monitor/pipeline/tests
+apps/kazuha-hub-market-monitor/pipeline/workspace/panorama/tests
 apps/kazuha-hub-market-monitor/pipeline/systemd
 apps/kazuha-hub-market-monitor/pipeline/config
 apps/kazuha-hub-market-monitor/pipeline/install.sh

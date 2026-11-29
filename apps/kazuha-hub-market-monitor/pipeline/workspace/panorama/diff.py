@@ -124,7 +124,10 @@ def main():
         "pool_prev": int(a["upside"].notna().sum()), "pool_cur": int(b["upside"].notna().sum()),
         "moves": {"up": moved_up, "down": moved_dn,
                   "same": int(len(du_all)) - moved_up - moved_dn,
-                  "med_d": _num(du_all.median()) if len(du_all) else None},
+                  # 中位位移用与位移榜同一批（两日方法数都≥3），否则单方法给的极端值
+                  # 会把「今天估值中枢动了多少」这个数带偏；全样本另存一份备查。
+                  "med_d": _num(du.median()) if len(du) else None,
+                  "med_d_all": _num(du_all.median()) if len(du_all) else None},
     }
     json.dump(out, open(os.path.join(DATA, "diff.json"), "w"), ensure_ascii=False)
     print("对比 %s → %s：可比 %d 只（两日都有结论），上涨空间上移 %d / 下移 %d，中位位移 %s"

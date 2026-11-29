@@ -86,6 +86,10 @@ def trend_features(adj: pd.DataFrame) -> pd.DataFrame:
     del ma60
     ma250 = adj.rolling(250).mean()
     align += (ma120 > ma250).astype(float)
+    # Without a 250-day average all four comparisons are False and the sum
+    # is 0, which reads as a fully bearish alignment. It is no alignment:
+    # missing, so it takes no part in the ranking (2026-11-28 package).
+    align = align.where(ma250.notna())
     del ma250
     feat["ma_align"] = align.apply(_last_valid)
     del align
