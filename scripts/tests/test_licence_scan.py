@@ -1105,7 +1105,7 @@ class CheckedInPolicyTests(unittest.TestCase):
 
     def test_reviewed_records_pin_the_declaration_they_were_reviewed_against(self):
         got = {r["reviewed_as"]: r["declared"] for r in self.policy["reviewed"]}
-        self.assertEqual(got, {"BSD-3-Clause": "id:BSD-Source-Code", "MIT": ""})
+        self.assertEqual(got, {"BSD-3-Clause": "id:BSD-Source-Code", "MIT": "", "Apache-2.0": "id:CC-BY-4.0"})
 
     def test_no_elections_or_exclusions_here(self):
         # They are decisions about Portal dependencies; nothing in this repository may quietly use one.
